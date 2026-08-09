@@ -1,0 +1,655 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model availability {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id String      @db.Uuid
+  day_of_week   Int         @db.SmallInt
+  start_time    DateTime    @db.Time(6)
+  end_time      DateTime    @db.Time(6)
+  is_available  Boolean?    @default(true)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model clients {
+  id                        String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                   String                      @unique @db.Uuid
+  date_of_birth             DateTime?                   @db.Date
+  gender                    String?                     @db.VarChar(20)
+  emergency_contact         String?                     @db.VarChar(20)
+  emergency_contact_name    String?                     @db.VarChar(150)
+  health_conditions         String?
+  yoga_experience           String?                     @db.VarChar(50)
+  fitness_goals             String?
+  preferred_session_type    String?                     @db.VarChar(50)
+  preferred_language        String?                     @db.VarChar(10)
+  created_at                DateTime?                   @default(now()) @db.Timestamp(6)
+  updated_at                DateTime?                   @default(now()) @db.Timestamp(6)
+  users                     users                       @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_client_user")
+  favorites                 favorites[]
+  instructor_trial_sessions instructor_trial_sessions[]
+  payments                  payments[]
+  reviews                   reviews[]
+  session_participants      session_participants[]
+  sessions                  sessions[]
+}
+
+model conditions {
+  id                    Int                     @id @default(autoincrement())
+  condition_name        String                  @unique @db.VarChar(150)
+  description           String?
+  instructor_conditions instructor_conditions[]
+}
+
+model conversation_participants {
+  conversation_id String        @db.Uuid
+  user_id         String        @db.Uuid
+  joined_at       DateTime?     @default(now()) @db.Timestamp(6)
+  last_read_at    DateTime?     @db.Timestamp(6)
+  is_muted        Boolean?      @default(false)
+  conversations   conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users           users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([conversation_id, user_id])
+}
+
+model conversations {
+  id                        String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversation_type         conversation_type_enum
+  session_id                String?                     @db.Uuid
+  organization_id           String?                     @db.Uuid
+  last_message_at           DateTime?                   @db.Timestamp(6)
+  created_at                DateTime?                   @default(now()) @db.Timestamp(6)
+  conversation_participants conversation_participants[]
+  organizations             organizations?              @relation(fields: [organization_id], references: [id], onUpdate: NoAction)
+  sessions                  sessions?                   @relation(fields: [session_id], references: [id], onUpdate: NoAction)
+  messages                  messages[]
+}
+
+model favorites {
+  client_id     String      @db.Uuid
+  instructor_id String      @db.Uuid
+  created_at    DateTime?   @default(now()) @db.Timestamp(6)
+  clients       clients     @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([client_id, instructor_id])
+}
+
+model instructor_certificates {
+  id                   String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id        String                    @db.Uuid
+  certificate_name     String                    @db.VarChar(255)
+  issuing_organization String?                   @db.VarChar(255)
+  certificate_number   String?                   @db.VarChar(100)
+  issue_date           DateTime?                 @db.Date
+  expiry_date          DateTime?                 @db.Date
+  certificate_url      String?
+  verification_status  verification_status_enum? @default(PENDING)
+  created_at           DateTime?                 @default(now()) @db.Timestamp(6)
+  file_name            String?                   @db.VarChar(255)
+  file_type            String?                   @db.VarChar(50)
+  file_size            BigInt?
+  verified_by          String?                   @db.Uuid
+  verified_at          DateTime?                 @db.Timestamp(6)
+  rejection_reason     String?
+  users                users?                    @relation(fields: [verified_by], references: [id], onUpdate: NoAction, map: "fk_certificate_verified_by")
+  instructors          instructors               @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model instructor_conditions {
+  instructor_id    String      @db.Uuid
+  condition_id     Int
+  years_experience Int?
+  conditions       conditions  @relation(fields: [condition_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors      instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([instructor_id, condition_id])
+}
+
+model instructor_gallery {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id String      @db.Uuid
+  image_url     String
+  caption       String?     @db.VarChar(255)
+  created_at    DateTime?   @default(now()) @db.Timestamp(6)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model instructor_languages {
+  instructor_id String      @db.Uuid
+  language_id   Int
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  languages     languages   @relation(fields: [language_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([instructor_id, language_id])
+}
+
+model instructor_payouts {
+  id                    String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id         String              @db.Uuid
+  payment_id            String              @db.Uuid
+  payout_amount         Decimal             @db.Decimal(10, 2)
+  payout_status         payout_status_enum? @default(PENDING)
+  payout_date           DateTime?           @db.Timestamp(6)
+  transaction_reference String?             @db.VarChar(255)
+  created_at            DateTime?           @default(now()) @db.Timestamp(6)
+  instructors           instructors         @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  payments              payments            @relation(fields: [payment_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model instructor_services {
+  instructor_id String      @db.Uuid
+  service_id    Int
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  services      services    @relation(fields: [service_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([instructor_id, service_id])
+}
+
+model instructor_subscriptions {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id String      @db.Uuid
+  plan_name     String?     @db.VarChar(100)
+  monthly_price Decimal?    @db.Decimal(10, 2)
+  start_date    DateTime?   @db.Date
+  end_date      DateTime?   @db.Date
+  status        String?     @db.VarChar(20)
+  payment_id    String?     @db.Uuid
+  created_at    DateTime?   @default(now()) @db.Timestamp(6)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model instructor_trial_sessions {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  instructor_id String      @db.Uuid
+  client_id     String      @db.Uuid
+  session_id    String?     @db.Uuid
+  used_at       DateTime?   @default(now()) @db.Timestamp(6)
+  clients       clients     @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sessions      sessions?   @relation(fields: [session_id], references: [id], onUpdate: NoAction)
+
+  @@unique([instructor_id, client_id], map: "unique_trial_per_instructor")
+}
+
+model instructor_yoga_styles {
+  instructor_id String      @db.Uuid
+  yoga_style_id Int
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  yoga_styles   yoga_styles @relation(fields: [yoga_style_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([instructor_id, yoga_style_id])
+}
+
+model instructors {
+  id                                   String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                              String                      @unique @db.Uuid
+  headline                             String?                     @db.VarChar(200)
+  bio                                  String?
+  experience_years                     Int?                        @default(0)
+  hourly_rate                          Decimal?                    @db.Decimal(10, 2)
+  trial_session_price                  Decimal?                    @db.Decimal(10, 2)
+  group_session_price                  Decimal?                    @db.Decimal(10, 2)
+  corporate_session_price              Decimal?                    @db.Decimal(10, 2)
+  city                                 String?                     @db.VarChar(100)
+  state                                String?                     @db.VarChar(100)
+  country                              String?                     @db.VarChar(100)
+  average_rating                       Decimal?                    @default(0) @db.Decimal(3, 2)
+  total_reviews                        Int?                        @default(0)
+  total_sessions                       Int?                        @default(0)
+  verified                             Boolean?                    @default(false)
+  profile_completion                   Int?                        @default(0)
+  teaching_mode                        String?                     @db.VarChar(20)
+  years_teaching                       Int?
+  response_time                        String?                     @db.VarChar(50)
+  created_at                           DateTime?                   @default(now()) @db.Timestamp(6)
+  updated_at                           DateTime?                   @default(now()) @db.Timestamp(6)
+  profile_views                        Int?                        @default(0)
+  years_on_platform                    Int?                        @default(0)
+  response_rate                        Decimal?                    @default(0) @db.Decimal(5, 2)
+  featured                             Boolean?                    @default(false)
+  accepting_new_clients                Boolean?                    @default(true)
+  last_active_at                       DateTime?                   @db.Timestamp(6)
+  qualification                        String?                     @db.VarChar(255)
+  certification_body                   String?                     @db.VarChar(255)
+  years_practicing                     Int?
+  teaching_since                       DateTime?                   @db.Date
+  website                              String?
+  instagram_url                        String?
+  linkedin_url                         String?
+  youtube_url                          String?
+  currency                             String?                     @default("INR") @db.VarChar(10)
+  cancellation_policy                  String?
+  max_group_size                       Int?                        @default(1)
+  minimum_booking_notice               Int?                        @default(24)
+  address                              String?
+  latitude                             Decimal?                    @db.Decimal(10, 8)
+  longitude                            Decimal?                    @db.Decimal(11, 8)
+  profile_banner                       String?
+  profile_status                       String?                     @default("DRAFT") @db.VarChar(20)
+  offers_free_trial                    Boolean?                    @default(true)
+  trial_duration_minutes               Int?                        @default(30)
+  verification_level                   verification_level_enum?    @default(UNVERIFIED)
+  verified_at                          DateTime?                   @db.Timestamp(6)
+  verified_by                          String?                     @db.Uuid
+  availability                         availability[]
+  favorites                            favorites[]
+  instructor_certificates              instructor_certificates[]
+  instructor_conditions                instructor_conditions[]
+  instructor_gallery                   instructor_gallery[]
+  instructor_languages                 instructor_languages[]
+  instructor_payouts                   instructor_payouts[]
+  instructor_services                  instructor_services[]
+  instructor_subscriptions             instructor_subscriptions[]
+  instructor_trial_sessions            instructor_trial_sessions[]
+  instructor_yoga_styles               instructor_yoga_styles[]
+  users_instructors_user_idTousers     users                       @relation("instructors_user_idTousers", fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_instructor_user")
+  users_instructors_verified_byTousers users?                      @relation("instructors_verified_byTousers", fields: [verified_by], references: [id], onUpdate: NoAction, map: "fk_verified_admin")
+  payments                             payments[]
+  reviews                              reviews[]
+  sessions                             sessions[]
+}
+
+model languages {
+  id                   Int                    @id @default(autoincrement())
+  language_name        String                 @unique @db.VarChar(100)
+  language_code        String                 @unique @db.VarChar(10)
+  instructor_languages instructor_languages[]
+}
+
+model message_attachments {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  message_id  String    @db.Uuid
+  file_name   String?   @db.VarChar(255)
+  file_type   String?   @db.VarChar(50)
+  file_size   BigInt?
+  file_url    String
+  uploaded_at DateTime? @default(now()) @db.Timestamp(6)
+  messages    messages  @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model message_reactions {
+  message_id String    @db.Uuid
+  user_id    String    @db.Uuid
+  reaction   String    @db.VarChar(20)
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  messages   messages  @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users      users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([message_id, user_id])
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model message_read_receipts {
+  message_id String    @db.Uuid
+  user_id    String    @db.Uuid
+  read_at    DateTime? @default(now()) @db.Timestamp(6)
+  messages   messages  @relation(fields: [message_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users      users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([message_id, user_id])
+}
+
+model messages {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversation_id       String                  @db.Uuid
+  sender_id             String                  @db.Uuid
+  message_type          message_type_enum?      @default(TEXT)
+  message               String?
+  attachment_url        String?
+  is_edited             Boolean?                @default(false)
+  is_deleted            Boolean?                @default(false)
+  sent_at               DateTime?               @default(now()) @db.Timestamp(6)
+  edited_at             DateTime?               @db.Timestamp(6)
+  message_attachments   message_attachments[]
+  message_reactions     message_reactions[]
+  message_read_receipts message_read_receipts[]
+  conversations         conversations           @relation(fields: [conversation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                 users                   @relation(fields: [sender_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model notifications {
+  id                String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id           String                  @db.Uuid
+  title             String                  @db.VarChar(255)
+  message           String
+  notification_type notification_type_enum?
+  is_read           Boolean?                @default(false)
+  redirect_url      String?
+  created_at        DateTime?               @default(now()) @db.Timestamp(6)
+  users             users                   @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model organization_requests {
+  id                    String                            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organization_id       String                            @db.Uuid
+  service_id            Int?
+  expected_participants Int?
+  preferred_start_date  DateTime?                         @db.Date
+  preferred_end_date    DateTime?                         @db.Date
+  preferred_days        String?                           @db.VarChar(255)
+  preferred_time        String?                           @db.VarChar(255)
+  budget                Decimal?                          @db.Decimal(10, 2)
+  notes                 String?
+  status                organization_request_status_enum? @default(SUBMITTED)
+  created_at            DateTime?                         @default(now()) @db.Timestamp(6)
+  organizations         organizations                     @relation(fields: [organization_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  services              services?                         @relation(fields: [service_id], references: [id], onUpdate: NoAction)
+}
+
+model organizations {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id               String?                 @unique @db.Uuid
+  organization_name     String                  @db.VarChar(200)
+  organization_type     organization_type
+  contact_person        String?                 @db.VarChar(150)
+  email                 String?                 @db.VarChar(255)
+  phone                 String?                 @db.VarChar(20)
+  website               String?
+  city                  String?                 @db.VarChar(100)
+  state                 String?                 @db.VarChar(100)
+  country               String?                 @db.VarChar(100)
+  address               String?
+  total_members         Int?
+  created_at            DateTime?               @default(now()) @db.Timestamp(6)
+  updated_at            DateTime?               @default(now()) @db.Timestamp(6)
+  conversations         conversations[]
+  organization_requests organization_requests[]
+  users                 users?                  @relation(fields: [user_id], references: [id], onUpdate: NoAction, map: "fk_organization_user")
+  sessions              sessions[]
+}
+
+model payments {
+  id                     String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  session_id             String                   @db.Uuid
+  client_id              String                   @db.Uuid
+  instructor_id          String                   @db.Uuid
+  payment_method         payment_method_enum
+  transaction_status     transaction_status_enum? @default(PENDING)
+  amount                 Decimal                  @db.Decimal(10, 2)
+  discount               Decimal?                 @default(0) @db.Decimal(10, 2)
+  coupon_code            String?                  @db.VarChar(50)
+  tax_amount             Decimal?                 @default(0) @db.Decimal(10, 2)
+  platform_commission    Decimal?                 @default(0) @db.Decimal(10, 2)
+  instructor_earning     Decimal?                 @default(0) @db.Decimal(10, 2)
+  gateway_transaction_id String?                  @db.VarChar(255)
+  gateway_order_id       String?                  @db.VarChar(255)
+  gateway_payment_id     String?                  @db.VarChar(255)
+  invoice_number         String?                  @db.VarChar(100)
+  payment_date           DateTime?                @db.Timestamp(6)
+  refund_amount          Decimal?                 @default(0) @db.Decimal(10, 2)
+  refund_reason          String?
+  created_at             DateTime?                @default(now()) @db.Timestamp(6)
+  updated_at             DateTime?                @default(now()) @db.Timestamp(6)
+  instructor_payouts     instructor_payouts[]
+  clients                clients                  @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors            instructors              @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sessions               sessions                 @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model reviews {
+  id              String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  session_id      String              @unique @db.Uuid
+  client_id       String              @db.Uuid
+  instructor_id   String              @db.Uuid
+  rating          Int                 @db.SmallInt
+  review_title    String?             @db.VarChar(255)
+  review          String?
+  would_recommend Boolean?            @default(true)
+  anonymous       Boolean?            @default(false)
+  review_status   review_status_enum? @default(VISIBLE)
+  created_at      DateTime?           @default(now()) @db.Timestamp(6)
+  updated_at      DateTime?           @default(now()) @db.Timestamp(6)
+  clients         clients             @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors     instructors         @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sessions        sessions            @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model services {
+  id                    Int                     @id @default(autoincrement())
+  service_name          String                  @unique @db.VarChar(150)
+  description           String?
+  instructor_services   instructor_services[]
+  organization_requests organization_requests[]
+  sessions              sessions[]
+}
+
+model session_participants {
+  id                 String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  session_id         String                   @db.Uuid
+  client_id          String                   @db.Uuid
+  participant_status participant_status_enum? @default(CONFIRMED)
+  attendance_time    DateTime?                @db.Timestamp(6)
+  notes              String?
+  created_at         DateTime?                @default(now()) @db.Timestamp(6)
+  clients            clients                  @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sessions           sessions                 @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([session_id, client_id], map: "unique_session_client")
+}
+
+model sessions {
+  id                        String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_id                 String                      @db.Uuid
+  instructor_id             String                      @db.Uuid
+  organization_id           String?                     @db.Uuid
+  service_id                Int?
+  session_title             String?                     @db.VarChar(255)
+  session_description       String?
+  session_date              DateTime                    @db.Date
+  start_time                DateTime                    @db.Time(6)
+  end_time                  DateTime                    @db.Time(6)
+  duration_minutes          Int?
+  session_mode              session_mode_enum?
+  meeting_link              String?
+  location                  String?
+  session_fee               Decimal?                    @db.Decimal(10, 2)
+  platform_fee              Decimal?                    @db.Decimal(10, 2)
+  instructor_amount         Decimal?                    @db.Decimal(10, 2)
+  payment_status            payment_status_enum?        @default(PENDING)
+  session_status            session_status_enum?        @default(PENDING)
+  cancellation_reason       String?
+  cancelled_by              String?                     @db.Uuid
+  notes                     String?
+  created_at                DateTime?                   @default(now()) @db.Timestamp(6)
+  updated_at                DateTime?                   @default(now()) @db.Timestamp(6)
+  maximum_participants      Int?                        @default(1)
+  minimum_participants      Int?                        @default(1)
+  current_participants      Int?                        @default(0)
+  is_group_session          Boolean?                    @default(false)
+  conversations             conversations[]
+  instructor_trial_sessions instructor_trial_sessions[]
+  payments                  payments[]
+  reviews                   reviews?
+  session_participants      session_participants[]
+  users                     users?                      @relation(fields: [cancelled_by], references: [id], onUpdate: NoAction)
+  clients                   clients                     @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  instructors               instructors                 @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  organizations             organizations?              @relation(fields: [organization_id], references: [id], onUpdate: NoAction)
+  services                  services?                   @relation(fields: [service_id], references: [id], onUpdate: NoAction)
+
+  @@index([client_id], map: "idx_sessions_client")
+  @@index([session_date], map: "idx_sessions_date")
+  @@index([instructor_id], map: "idx_sessions_instructor")
+  @@index([payment_status], map: "idx_sessions_payment")
+  @@index([session_status], map: "idx_sessions_status")
+}
+
+model users {
+  id                                         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  full_name                                  String                      @db.VarChar(150)
+  email                                      String                      @unique @db.VarChar(255)
+  phone                                      String?                     @unique @db.VarChar(20)
+  password_hash                              String
+  role                                       user_role
+  profile_photo                              String?
+  preferred_language                         String?                     @default("en") @db.VarChar(10)
+  is_email_verified                          Boolean?                    @default(false)
+  account_status                             account_status?             @default(PENDING)
+  last_login                                 DateTime?                   @db.Timestamp(6)
+  created_at                                 DateTime?                   @default(now()) @db.Timestamp(6)
+  updated_at                                 DateTime?                   @default(now()) @db.Timestamp(6)
+  clients                                    clients?
+  conversation_participants                  conversation_participants[]
+  instructor_certificates                    instructor_certificates[]
+  instructors_instructors_user_idTousers     instructors?                @relation("instructors_user_idTousers")
+  instructors_instructors_verified_byTousers instructors[]               @relation("instructors_verified_byTousers")
+  message_reactions                          message_reactions[]
+  message_read_receipts                      message_read_receipts[]
+  messages                                   messages[]
+  notifications                              notifications[]
+  organizations                              organizations?
+  sessions                                   sessions[]
+}
+
+model yoga_styles {
+  id                     Int                      @id @default(autoincrement())
+  style_name             String                   @unique @db.VarChar(100)
+  description            String?
+  instructor_yoga_styles instructor_yoga_styles[]
+}
+
+enum account_status {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+}
+
+enum conversation_type_enum {
+  CLIENT_INSTRUCTOR
+  CLIENT_ADMIN
+  ORGANIZATION_INSTRUCTOR
+  ORGANIZATION_ADMIN
+  GROUP
+}
+
+enum message_type_enum {
+  TEXT
+  IMAGE
+  FILE
+  VOICE
+  VIDEO
+  SYSTEM
+}
+
+enum notification_type_enum {
+  BOOKING
+  PAYMENT
+  REMINDER
+  REVIEW
+  SYSTEM
+  ORGANIZATION
+}
+
+enum organization_request_status_enum {
+  SUBMITTED
+  UNDER_REVIEW
+  QUOTATION_SENT
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum organization_type {
+  SCHOOL
+  COLLEGE
+  CORPORATE
+  HOSPITAL
+  SENIOR_LIVING
+  RESIDENTIAL_COMMUNITY
+  NGO
+  OTHER
+}
+
+enum participant_status_enum {
+  INVITED
+  CONFIRMED
+  ATTENDED
+  CANCELLED
+  NO_SHOW
+}
+
+enum payment_method_enum {
+  RAZORPAY
+  UPI
+  CARD
+  NET_BANKING
+  WALLET
+  CASH
+  OTHER
+}
+
+enum payment_status_enum {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum payout_status_enum {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum review_status_enum {
+  VISIBLE
+  HIDDEN
+  REPORTED
+}
+
+enum session_mode_enum {
+  ONLINE
+  OFFLINE
+  HYBRID
+}
+
+enum session_status_enum {
+  PENDING
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+  NO_SHOW
+}
+
+enum transaction_status_enum {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum user_role {
+  CLIENT
+  INSTRUCTOR
+  ADMIN
+}
+
+enum verification_level_enum {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  PREMIUM_VERIFIED
+}
+
+enum verification_status_enum {
+  PENDING
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  EXPIRED
+}
