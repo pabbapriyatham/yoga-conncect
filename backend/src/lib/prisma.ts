@@ -15,7 +15,7 @@ if (!rawConnectionString) {
   throw new Error("DATABASE_URL is not defined");
 }
 
-let host = "aws-0-us-east-1.pooler.supabase.com";
+let host = "aws-0-ap-south-1.pooler.supabase.com";
 let port = 5432;
 let user = "postgres.huugpgzxcegtfztrcljq";
 let password = "Kiki+1808@#";

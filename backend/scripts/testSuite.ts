@@ -711,6 +711,168 @@ async function main() {
         assert(res.status === 403, `Expected 403, got ${res.status}`);
     });
 
+    // 18. Password Security Policy Validation
+    const { validatePassword } = await import("../src/utils/passwordValidation");
+
+    await runTest("Password Policy: Valid Password (Password123!) passes", async () => {
+        const v = validatePassword("Password123!");
+        assert(v.valid === true, "Expected valid: true");
+        assert(v.errors.length === 0, "Expected 0 errors");
+    });
+
+    await runTest("Password Policy: Valid Password (Yoga@2026) passes", async () => {
+        const v = validatePassword("Yoga@2026");
+        assert(v.valid === true, "Expected valid: true");
+        assert(v.errors.length === 0, "Expected 0 errors");
+    });
+
+    await runTest("Password Policy: Valid Password (Yogasphere@1) passes", async () => {
+        const v = validatePassword("Yogasphere@1");
+        assert(v.valid === true, "Expected valid: true");
+    });
+
+    await runTest("Password Policy: Valid Password exactly 8 characters (Pass123!) passes", async () => {
+        const v = validatePassword("Pass123!");
+        assert(v.valid === true, "Expected valid: true");
+    });
+
+    await runTest("Password Policy: Rejects under 8 characters (Pass1!)", async () => {
+        const v = validatePassword("Pass1!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must be at least 8 characters"), "Expected min length error");
+        assert(v.errors.length === 1, "Expected exactly 1 error for length");
+    });
+
+    await runTest("Password Policy: Rejects missing uppercase (password123!)", async () => {
+        const v = validatePassword("password123!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one uppercase letter"), "Expected uppercase error");
+        assert(!v.errors.includes("Password must contain at least one lowercase letter"), "Should not report lowercase");
+    });
+
+    await runTest("Password Policy: Rejects missing lowercase (PASSWORD123!)", async () => {
+        const v = validatePassword("PASSWORD123!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one lowercase letter"), "Expected lowercase error");
+    });
+
+    await runTest("Password Policy: Rejects missing number (Password!)", async () => {
+        const v = validatePassword("Password!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one number"), "Expected number error");
+    });
+
+    await runTest("Password Policy: Rejects missing special character (Password123)", async () => {
+        const v = validatePassword("Password123");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one special character"), "Expected special character error");
+    });
+
+    await runTest("Password Policy: Multiple Missing (12345678!) -> uppercase & lowercase missing", async () => {
+        const v = validatePassword("12345678!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one uppercase letter"), "Expected uppercase error");
+        assert(v.errors.includes("Password must contain at least one lowercase letter"), "Expected lowercase error");
+    });
+
+    await runTest("Password Policy: Multiple Missing (PASSWORD!) -> lowercase & number missing", async () => {
+        const v = validatePassword("PASSWORD!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one lowercase letter"), "Expected lowercase error");
+        assert(v.errors.includes("Password must contain at least one number"), "Expected number error");
+    });
+
+    await runTest("Password Policy: Multiple Missing (password!) -> uppercase & number missing", async () => {
+        const v = validatePassword("password!");
+        assert(v.valid === false, "Expected valid: false");
+        assert(v.errors.includes("Password must contain at least one uppercase letter"), "Expected uppercase error");
+        assert(v.errors.includes("Password must contain at least one number"), "Expected number error");
+    });
+
+    // API Integration Tests for Password Policy
+    await runTest("Registration API: Rejects weak password missing special character (Password123)", async () => {
+        const res = await fetch(`${BASE_URL}/api/auth/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                full_name: "Weak Pass User",
+                email: `weak.pass.${Date.now()}@example.com`,
+                password: "Password123",
+                role: "CLIENT",
+            }),
+        });
+        const json = await res.json() as any;
+        assert(res.status === 400, `Expected 400, got ${res.status}`);
+        assert(json.success === false, "Expected success: false");
+        assert(json.message === "Password does not meet security requirements", "Expected security error message");
+        assert(Array.isArray(json.errors?.password), "Expected structured errors.password array");
+        assert(json.errors.password.includes("Password must contain at least one special character"), "Expected special char error in response");
+    });
+
+    await runTest("Registration API: Rejects weak password missing uppercase (password123!)", async () => {
+        const res = await fetch(`${BASE_URL}/api/auth/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                full_name: "No Upper User",
+                email: `no.upper.${Date.now()}@example.com`,
+                password: "password123!",
+                role: "CLIENT",
+            }),
+        });
+        const json = await res.json() as any;
+        assert(res.status === 400, `Expected 400, got ${res.status}`);
+        assert(json.errors.password.includes("Password must contain at least one uppercase letter"), "Expected uppercase error");
+    });
+
+    await runTest("Registration API: Rejects short password (Pass1!)", async () => {
+        const res = await fetch(`${BASE_URL}/api/auth/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                full_name: "Short Pass User",
+                email: `short.pass.${Date.now()}@example.com`,
+                password: "Pass1!",
+                role: "CLIENT",
+            }),
+        });
+        const json = await res.json() as any;
+        assert(res.status === 400, `Expected 400, got ${res.status}`);
+        assert(json.errors.password.includes("Password must be at least 8 characters"), "Expected length error");
+    });
+
+    await runTest("Registration API: Accepts compliant strong password (Yoga@2026)", async () => {
+        const email = `strong.pass.${Date.now()}@example.com`;
+        const res = await fetch(`${BASE_URL}/api/auth/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                full_name: "Strong Pass User",
+                email,
+                password: "Yoga@2026",
+                role: "CLIENT",
+            }),
+        });
+        const json = await res.json() as any;
+        assert(res.status === 201, `Expected 201, got ${res.status}`);
+        assert(json.success === true, "Expected success: true");
+        assert(!json.user.password && !json.user.password_hash, "Password hash must never be exposed");
+    });
+
+    await runTest("Login API: Successful authentication without complexity re-check on login", async () => {
+        const res = await fetch(`${BASE_URL}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                email: instructorEmail,
+                password: "SecurePassword123!",
+            }),
+        });
+        const json = await res.json() as any;
+        assert(res.status === 200, `Expected 200, got ${res.status}`);
+        assert(Boolean(json.token), "Expected JWT token");
+    });
+
     // Summary
     console.log("\n==================================================");
     console.log(`TOTAL TESTS: ${results.length}`);

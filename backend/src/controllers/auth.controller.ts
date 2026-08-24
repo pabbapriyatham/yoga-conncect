@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcrypt";
 import { prisma } from "../lib/prisma";
 import jwt from "jsonwebtoken";
+import { validatePassword } from "../utils/passwordValidation";
 
 export async function register(req: Request, res: Response) {
     try {
@@ -29,7 +30,19 @@ export async function register(req: Request, res: Response) {
             });
         }
 
-        // 3. Check if email already exists
+        // 3. Validate password strength against security policy
+        const passwordValidation = validatePassword(password);
+        if (!passwordValidation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: "Password does not meet security requirements",
+                errors: {
+                    password: passwordValidation.errors,
+                },
+            });
+        }
+
+        // 4. Check if email already exists
         const existingUser = await prisma.users.findUnique({
             where: {
                 email: email.toLowerCase().trim(),
