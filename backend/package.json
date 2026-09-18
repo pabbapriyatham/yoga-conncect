@@ -8,7 +8,9 @@
     "build": "tsc",
     "start": "node dist/src/server.js",
     "seed": "tsx scripts/seed.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "test:integration": "tsx scripts/testSuite.ts",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",

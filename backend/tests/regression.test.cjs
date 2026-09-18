@@ -1,0 +1,189 @@
+const {test,beforeEach}=require('node:test');
+const assert=require('node:assert/strict');
+const jwt=require('jsonwebtoken');
+const bcrypt=require('bcrypt');
+const {parseClock,parseBookingDate,validateBookingWindow,slotContains}=require('../dist/src/utils/bookingValidation');
+const {databaseConfig}=require('../dist/src/lib/databaseConfig');
+const {originAllowed,createAuthLimiter}=require('../dist/src/middleware/security.middleware');
+const {validatePassword}=require('../dist/src/utils/passwordValidation');
+
+// Controller regression tests inject the database boundary. They do not touch
+// Supabase, seed records, or claim to test actual PostgreSQL lock semantics.
+const prisma={};
+const dbPath=require.resolve('../dist/src/lib/prisma');
+require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{prisma}};
+const auth=require('../dist/src/controllers/auth.controller');
+const {authenticate}=require('../dist/src/middleware/auth.middleware');
+const bookings=require('../dist/src/controllers/booking.controller');
+const payments=require('../dist/src/controllers/payment.controller');
+const uid='11111111-1111-4111-8111-111111111111';
+const iid='22222222-2222-4222-8222-222222222222';
+const bid='33333333-3333-4333-8333-333333333333';
+const secret='test-only-secret-not-a-deployment-key';
+function response(){return {statusCode:200,body:null,headers:{},status(n){this.statusCode=n;return this},json(body){this.body=body;return this},setHeader(k,v){this.headers[k]=v}}}
+beforeEach(()=>{for(const key of Object.keys(prisma))delete prisma[key];process.env.JWT_SECRET=secret});
+
+test('database config rejects missing and malformed URLs without credential fallback',()=>{
+  for(const value of ['', 'not a URL','https://user:pass@example.com/db','postgres://user@example.com/db'])assert.throws(()=>databaseConfig({DATABASE_URL:value}));
+});
+test('database config decodes escaped credentials and verifies remote TLS',()=>{
+  const cfg=databaseConfig({DATABASE_URL:'postgresql://app:p%2B%40%23@db.example.com:6543/yoga'});
+  assert.equal(cfg.password,'p+@#');assert.equal(cfg.port,6543);assert.equal(cfg.ssl.rejectUnauthorized,true);
+});
+test('database config rejects disabled and unverified TLS in production',()=>{
+  for(const mode of ['disable','no-verify'])assert.throws(()=>databaseConfig({DATABASE_URL:'postgres://u:p@example.com/db',NODE_ENV:'production',PGSSLMODE:mode}));
+});
+test('production CORS accepts only configured origins and non-browser requests',()=>{
+  const env={NODE_ENV:'production',FRONTEND_URL:'https://yoga.example'};
+  assert.equal(originAllowed('https://yoga.example',env),true);
+  assert.equal(originAllowed('https://attacker.example',env),false);
+  assert.equal(originAllowed('http://localhost:5173',env),false);
+  assert.equal(originAllowed(undefined,env),true);
+});
+test('development CORS rejects lookalike localhost origins',()=>{
+  assert.equal(originAllowed('http://localhost:5173',{}),true);
+  assert.equal(originAllowed('http://localhost.evil.example:5173',{}),false);
+  assert.equal(originAllowed('null',{}),false);
+});
+test('authentication limiter emits 429 with Retry-After',()=>{
+  const limiter=createAuthLimiter(2,60000);let next=0;
+  const req={ip:'127.0.0.1',socket:{}};
+  limiter(req,response(),()=>next++);limiter(req,response(),()=>next++);
+  const res=response();limiter(req,res,()=>next++);
+  assert.equal(next,2);assert.equal(res.statusCode,429);assert.ok(res.headers['Retry-After']>0);
+});
+test('password validation enforces bcrypt UTF-8 byte limit',()=>{
+  assert.equal(validatePassword('Aa1!'+ 'é'.repeat(35)).valid,false);
+  assert.equal(validatePassword('Aa1!'+ 'é'.repeat(34)).valid,true);
+});
+test('clock parser rejects overflow and coerced inputs',()=>{
+  for(const value of ['24:00','12:60','-1:00','09:00junk','9:00',null,{},'12:00:99'])assert.throws(()=>parseClock(value));
+  assert.equal(parseClock('09:30').toISOString(),'1970-01-01T09:30:00.000Z');
+});
+test('calendar dates are strict and canonical for advisory lock keys',()=>{
+  for(const value of ['2099-02-29','2099-02-31','2099-1-01','2099-01-01T00:00:00Z',{}])assert.throws(()=>parseBookingDate(value));
+  assert.equal(parseBookingDate('2028-02-29').toISOString().slice(0,10),'2028-02-29');
+});
+test('booking windows reject reversed, oversized, and past sessions',()=>{
+  for(const [day,start,end] of [['2000-01-01','09:00','10:00'],['2099-01-01','10:00','09:00'],['2099-01-01','09:00','09:10'],['2099-01-01','09:00','18:00']])assert.throws(()=>validateBookingWindow(day,start,end));
+  assert.equal(validateBookingWindow('2099-01-01','09:00','10:00').duration,60);
+});
+test('availability requires a matching active weekday and full containment',()=>{
+  const date=parseBookingDate('2099-01-01');
+  const slot={day_of_week:date.getUTCDay(),start_time:parseClock('09:00'),end_time:parseClock('12:00'),is_available:true};
+  assert.equal(slotContains([slot],date,parseClock('09:00'),parseClock('10:00')),true);
+  assert.equal(slotContains([slot],date,parseClock('08:45'),parseClock('10:00')),false);
+  assert.equal(slotContains([{...slot,is_available:false}],date,parseClock('09:00'),parseClock('10:00')),false);
+});
+test('register rejects non-string inputs before database access',async()=>{
+  const res=response();await auth.register({body:{full_name:{},email:[],password:'Yoga@2026',role:'CLIENT'}},res);assert.equal(res.statusCode,400);
+});
+test('client registration and login form a real controller flow',async()=>{
+  let user,profile,transactions=0;
+  prisma.users={findUnique:async()=>user,create:async({data})=>(user={...data,id:uid}),update:async()=>user};
+  prisma.clients={create:async({data})=>(profile=data)};
+  prisma.$transaction=async fn=>{transactions++;return fn(prisma)};
+  const res=response();await auth.register({body:{full_name:' Test Client ',email:'TEST@example.com',password:'Yoga@2026',role:'CLIENT'}},res);
+  assert.equal(res.statusCode,201);assert.equal(transactions,1);assert.equal(user.account_status,'ACTIVE');assert.equal(profile.user_id,uid);assert.equal(res.body.user.password_hash,undefined);
+  const login=response();await auth.login({body:{email:'test@example.com',password:'Yoga@2026'}},login);
+  assert.equal(login.statusCode,200);assert.equal(jwt.verify(login.body.token,secret).userId,uid);
+});
+test('instructor registration retains pending administrator approval',async()=>{
+  let user;prisma.users={findUnique:async()=>null,create:async({data})=>(user={...data,id:uid})};prisma.instructors={create:async()=>({})};prisma.$transaction=fn=>fn(prisma);
+  const res=response();await auth.register({body:{full_name:'Teacher',email:'teacher@example.com',password:'Yoga@2026',role:'INSTRUCTOR'}},res);
+  assert.equal(res.statusCode,201);assert.equal(user.account_status,'PENDING');
+  prisma.users.findUnique=async()=>user;const login=response();await auth.login({body:{email:'teacher@example.com',password:'Yoga@2026'}},login);assert.equal(login.statusCode,403);
+});
+test('duplicate phone/email errors return 409, including concurrent registration conflicts',async()=>{
+  prisma.users={findUnique:async()=>null};prisma.$transaction=async()=>{throw {code:'P2002'}};
+  const res=response();await auth.register({body:{full_name:'Client',email:'client@example.com',password:'Yoga@2026',role:'CLIENT'}},res);assert.equal(res.statusCode,409);
+});
+test('middleware uses current database role instead of stale administrator claim',async()=>{
+  prisma.users={findUnique:async()=>({id:uid,role:'CLIENT',account_status:'ACTIVE'})};
+  const req={headers:{authorization:'Bearer '+jwt.sign({userId:uid,role:'ADMIN'},secret)}};let passed=false;
+  await authenticate(req,response(),()=>passed=true);assert.equal(passed,true);assert.equal(req.user.role,'CLIENT');
+});
+test('middleware rejects suspended, pending, and deleted accounts',async()=>{
+  for(const user of [null,{id:uid,role:'CLIENT',account_status:'SUSPENDED'},{id:uid,role:'CLIENT',account_status:'PENDING'}]){
+    prisma.users={findUnique:async()=>user};const res=response();await authenticate({headers:{authorization:'Bearer '+jwt.sign({userId:uid,role:'CLIENT'},secret)}},res,()=>assert.fail('must not authorize'));assert.equal(res.statusCode,401);
+  }
+});
+test('database outages produce 503, not an invalid-password response',async()=>{
+  prisma.users={findUnique:async()=>{throw new Error('unavailable')}};const res=response();await authenticate({headers:{authorization:'Bearer '+jwt.sign({userId:uid,role:'CLIENT'},secret)}},res,()=>assert.fail());assert.equal(res.statusCode,503);
+});
+test('unsupported JWT algorithms and malformed claims are rejected',async()=>{
+  for(const token of [jwt.sign({userId:uid},secret,{algorithm:'HS384'}),jwt.sign({userId:{}},secret),jwt.sign({userId:uid},secret,{expiresIn:-1})]){
+    const res=response();await authenticate({headers:{authorization:'Bearer '+token}},res,()=>assert.fail());assert.equal(res.statusCode,401);
+  }
+});
+
+function bookingFixture(){
+  const date=parseBookingDate('2099-01-01');
+  const instructor={id:iid,user_id:iid,profile_status:'PUBLISHED',hourly_rate:1500,offers_free_trial:true,trial_duration_minutes:30,accepting_new_clients:true,users_instructors_user_idTousers:{id:iid,account_status:'ACTIVE',full_name:'Teacher'},availability:[{day_of_week:date.getUTCDay(),start_time:parseClock('09:00'),end_time:parseClock('17:00'),is_available:true}],instructor_services:[]};
+  prisma.clients={findUnique:async()=>({id:uid})};prisma.instructors={findUnique:async()=>instructor};
+  prisma.sessions={findMany:async()=>[],create:async({data})=>({id:bid,...data})};
+  prisma.notifications={create:async()=>({})};prisma.instructor_trial_sessions={findUnique:async()=>null,create:async()=>({})};
+  prisma.$executeRaw=async()=>1;prisma.$transaction=fn=>fn(prisma);
+  return {user:{userId:uid,role:'CLIENT'},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'09:00',end_time:'10:00',session_mode:'ONLINE'}};
+}
+test('booking rejects invalid clocks before any database query',async()=>{
+  const res=response();await bookings.createBooking({user:{userId:uid},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'25:00',end_time:'26:00'}},res);assert.equal(res.statusCode,400);
+});
+test('booking ignores client price and uses the instructor rate',async()=>{
+  const req=bookingFixture();req.body.price=1;const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,201);assert.equal(res.body.data.session_fee,1500);
+});
+test('booking rejects unsupported services and out-of-schedule requests',async()=>{
+  for(const body of [{service_id:99},{start_time:'08:00',end_time:'09:00'},{is_trial:'false'}]){const req=bookingFixture();Object.assign(req.body,body);const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,400)}
+});
+test('trial bookings have the configured duration and are persisted atomically',async()=>{
+  let recorded;const req=bookingFixture();req.body.is_trial=true;const tooLong=response();await bookings.createBooking(req,tooLong);assert.equal(tooLong.statusCode,400);
+  req.body.end_time='09:30';prisma.instructor_trial_sessions.create=async({data})=>recorded=data;
+  const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,201);assert.equal(res.body.data.session_fee,0);assert.equal(recorded.session_id,bid);
+});
+test('a previously used trial is rejected',async()=>{
+  const req=bookingFixture();Object.assign(req.body,{is_trial:true,end_time:'09:30'});prisma.instructor_trial_sessions.findUnique=async()=>({id:'used'});const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,400);
+});
+test('overlapping bookings return actionable conflict response',async()=>{
+  const req=bookingFixture();prisma.sessions.findMany=async()=>[{start_time:parseClock('09:30'),end_time:parseClock('10:30')}];const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,409);
+});
+test('stale completion cannot increment totals or send notifications',async()=>{
+  let counters=0;const booking={id:bid,instructor_id:iid,session_status:'CONFIRMED',updated_at:new Date(),session_date:parseBookingDate('2099-01-01'),start_time:parseClock('09:00'),end_time:parseClock('10:00'),instructors:{id:iid,user_id:iid},clients:{user_id:uid}};
+  prisma.sessions={findUnique:async()=>booking,update:async({where})=>{assert.equal(where.session_status,'CONFIRMED');assert.equal(where.updated_at,booking.updated_at);throw {code:'P2025'}}};prisma.instructors={update:async()=>counters++};prisma.$transaction=fn=>fn(prisma);
+  const res=response();await bookings.completeBooking({user:{userId:iid,role:'INSTRUCTOR'},params:{id:bid}},res);assert.equal(res.statusCode,409);assert.equal(counters,0);
+});
+test('rescheduling cannot increase duration while retaining a cheaper price',async()=>{
+  prisma.sessions={findUnique:async()=>({session_status:'CONFIRMED',duration_minutes:30,instructors:{id:iid,user_id:iid},clients:{user_id:uid}})};
+  const res=response();await bookings.rescheduleBooking({user:{userId:uid,role:'CLIENT'},params:{id:bid},body:{new_session_date:'2099-01-01',new_start_time:'09:00',new_end_time:'11:00'}},res);assert.equal(res.statusCode,400);
+});
+function paymentFixture(){
+  prisma.$transaction=fn=>fn(prisma);prisma.$queryRaw=async()=>[];
+  prisma.sessions={findUnique:async()=>({id:bid,client_id:uid,instructor_id:iid,clients:{user_id:uid},instructors:{currency:'INR'},session_status:'CONFIRMED',payment_status:'PENDING',session_fee:1000,platform_fee:0,instructor_amount:1000})};
+  prisma.payments={findFirst:async()=>null,create:async({data})=>({id:'payment',...data})};return {user:{userId:uid},params:{bookingId:bid},body:{payment_method:'RAZORPAY',amount:1}};
+}
+test('payment ignores submitted amount and preserves explicit zero commission',async()=>{
+  const req=paymentFixture();const res=response();await payments.createPaymentIntent(req,res);assert.equal(res.statusCode,201);assert.equal(res.body.data.amount,1000);assert.equal(res.body.data.processing_available,false);
+});
+test('repeated payment intent reuses pending record instead of creating a duplicate',async()=>{
+  const req=paymentFixture();prisma.payments.findFirst=async()=>({id:'existing',amount:1000,transaction_status:'PENDING'});prisma.payments.create=()=>assert.fail('duplicate');const res=response();await payments.createPaymentIntent(req,res);assert.equal(res.statusCode,200);assert.equal(res.body.data.payment_id,'existing');
+});
+test('payment rejects cancelled sessions and non-owners',async()=>{
+  for(const [patch,status] of [[{session_status:'CANCELLED'},409],[{clients:{user_id:iid}},403]]){const req=paymentFixture();const base=await prisma.sessions.findUnique();prisma.sessions.findUnique=async()=>({...base,...patch});const res=response();await payments.createPaymentIntent(req,res);assert.equal(res.statusCode,status)}
+});
+
+test('upload signatures reject HTML disguised as an image',()=>{
+  const {matchesFileSignature}=require('../dist/src/utils/uploadValidation');
+  assert.equal(matchesFileSignature(Buffer.from('<html>malicious</html>'),'image/jpeg'),false);
+  assert.equal(matchesFileSignature(Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]),'image/png'),true);
+  assert.equal(matchesFileSignature(Buffer.from('%PDF-1.7\nexample'),'application/pdf'),true);
+  assert.equal(matchesFileSignature(Buffer.from('RIFF0000WEBPexample'),'image/webp'),true);
+  assert.equal(matchesFileSignature(Buffer.from('%PDF-1.7\nexample'),'image/png'),false);
+});
+test('reviews reject fractional or partially numeric ratings',async()=>{
+  const {createReview}=require('../dist/src/controllers/review.controller');
+  for(const rating of [4.5,'5garbage',true]){const res=response();await createReview({user:{userId:uid},params:{instructorId:iid},body:{session_id:bid,rating}},res);assert.equal(res.statusCode,400)}
+});
+test('rating recalculation acquires shared lock before reading the aggregate',async()=>{
+  const {recalculateInstructorRating}=require('../dist/src/controllers/review.controller');const events=[];
+  const tx={$executeRaw:async()=>events.push('lock'),reviews:{aggregate:async()=>{events.push('aggregate');return {_avg:{rating:4.5},_count:{id:2}}}},instructors:{update:async()=>events.push('update')}};
+  assert.deepEqual(await recalculateInstructorRating(tx,iid),{average_rating:4.5,total_reviews:2});assert.deepEqual(events,['lock','aggregate','update']);
+});
