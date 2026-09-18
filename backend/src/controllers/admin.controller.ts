@@ -1,4 +1,5 @@
 import { Response } from "express";
+import { recalculateInstructorRating } from "./review.controller";
 import { prisma } from "../lib/prisma";
 import { AuthenticatedRequest } from "../middleware/auth.middleware";
 
@@ -700,29 +701,9 @@ export async function moderateReview(req: AuthenticatedRequest, res: Response) {
                 },
             });
 
-            // Recalculate instructor average rating
-            const aggregations = await tx.reviews.aggregate({
-                where: {
-                    instructor_id: existing.instructor_id,
-                    review_status: "VISIBLE",
-                },
-                _avg: { rating: true },
-                _count: { id: true },
-            });
+            const stats = await recalculateInstructorRating(tx, existing.instructor_id);
 
-            const avgRating = aggregations._avg.rating ? Number(aggregations._avg.rating.toFixed(2)) : 0;
-            const totalCount = aggregations._count.id || 0;
-
-            await tx.instructors.update({
-                where: { id: existing.instructor_id },
-                data: {
-                    average_rating: avgRating,
-                    total_reviews: totalCount,
-                    updated_at: new Date(),
-                },
-            });
-
-            return { updated, average_rating: avgRating, total_reviews: totalCount };
+            return { updated, ...stats };
         });
 
         return res.status(200).json({

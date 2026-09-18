@@ -5,6 +5,9 @@ import { prisma } from "../lib/prisma";
  * Helper to recalculate and persist an instructor's aggregate rating in a transaction
  */
 export async function recalculateInstructorRating(tx: any, instructorId: string) {
+    // Every rating writer (including admin moderation) uses this same lock.
+    const key = `instructor_rating_${instructorId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
     const aggregations = await tx.reviews.aggregate({
         where: {
             instructor_id: instructorId,
@@ -40,8 +43,8 @@ export async function recalculateInstructorRating(tx: any, instructorId: string)
 export async function getInstructorReviews(req: Request, res: Response) {
     try {
         const instructorId = String(req.params.instructorId || req.params.id);
-        const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
-        const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "10"), 10)));
+        const page = Math.max(1, (parseInt(String(req.query.page || "1"), 10) || 1));
+        const limit = Math.min(50, Math.max(1, (parseInt(String(req.query.limit || "10"), 10) || 10)));
         const skip = (page - 1) * limit;
 
         const where = {
@@ -180,8 +183,8 @@ export async function createReview(req: Request, res: Response) {
             });
         }
 
-        const ratingNum = parseInt(String(rating), 10);
-        if (isNaN(ratingNum) || ratingNum < 1 || ratingNum > 5) {
+        const ratingNum = Number(rating);
+        if (!Number.isInteger(ratingNum) || typeof rating === "boolean" || ratingNum < 1 || ratingNum > 5) {
             return res.status(400).json({
                 success: false,
                 message: "Rating must be an integer between 1 and 5",
@@ -348,8 +351,8 @@ export async function updateReview(req: Request, res: Response) {
         const updateData: any = { updated_at: new Date() };
 
         if (rating !== undefined) {
-            const ratingNum = parseInt(String(rating), 10);
-            if (isNaN(ratingNum) || ratingNum < 1 || ratingNum > 5) {
+            const ratingNum = Number(rating);
+            if (!Number.isInteger(ratingNum) || typeof rating === "boolean" || ratingNum < 1 || ratingNum > 5) {
                 return res.status(400).json({
                     success: false,
                     message: "Rating must be an integer between 1 and 5",

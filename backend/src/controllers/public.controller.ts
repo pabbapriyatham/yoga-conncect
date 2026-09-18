@@ -430,8 +430,8 @@ export async function getPublicInstructorById(req: Request, res: Response) {
         const formattedAvailability = (instructor.availability || []).map((slot) => ({
             id: slot.id,
             day_of_week: slot.day_of_week,
-            start_time: slot.start_time.toTimeString().slice(0, 5),
-            end_time: slot.end_time.toTimeString().slice(0, 5),
+            start_time: slot.start_time.toISOString().slice(11, 16),
+            end_time: slot.end_time.toISOString().slice(11, 16),
             is_available: slot.is_available ?? true,
         }));
 

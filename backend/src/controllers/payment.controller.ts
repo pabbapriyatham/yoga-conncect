@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
 
@@ -74,84 +75,38 @@ export async function createPaymentIntent(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
         const bookingId = String(req.params.bookingId);
-        const { payment_method } = req.body;
-
-        if (!userId) {
-            return res.status(401).json({
-                success: false,
-                message: "Authentication required",
-            });
-        }
-
-        const booking = await prisma.sessions.findUnique({
-            where: { id: bookingId },
-            include: {
-                clients: { select: { id: true, user_id: true } },
-                instructors: { select: { id: true } },
-            },
+        const method = req.body?.payment_method ?? "RAZORPAY";
+        if (!userId) return res.status(401).json({success:false,message:"Authentication required"});
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bookingId)) return res.status(400).json({success:false,message:"Invalid booking ID"});
+        if (typeof method !== "string" || !["RAZORPAY", "UPI", "CARD", "NET_BANKING", "WALLET", "CASH", "OTHER"].includes(method.toUpperCase())) return res.status(400).json({success:false,message:"Invalid payment method"});
+        const result = await prisma.$transaction(async tx => {
+            // Serialize with other intents and session status updates on this row.
+            await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${bookingId}::uuid FOR UPDATE`;
+            const booking = await tx.sessions.findUnique({where:{id:bookingId},include:{clients:{select:{user_id:true}},instructors:{select:{currency:true}}}});
+            if (!booking) return {status:404,message:"Booking not found"};
+            if (booking.clients.user_id !== userId) return {status:403,message:"Only the booking client can initiate payment"};
+            if (!["PENDING", "CONFIRMED"].includes(booking.session_status || "")) return {status:409,message:"Payment cannot be initiated for this session status"};
+            if (["PAID", "REFUNDED"].includes(booking.payment_status || "")) return {status:409,message:"Booking has already been paid or refunded"};
+            const existing = await tx.payments.findFirst({where:{session_id:bookingId,transaction_status:"PENDING"},orderBy:{created_at:"desc"}});
+            if (existing) return {status:200,payment:existing,currency:booking.instructors.currency || "INR"};
+            const fee = Number(booking.session_fee ?? 0);
+            const commission = Number(booking.platform_fee ?? Math.round(fee * 10) / 100);
+            const earning = Number(booking.instructor_amount ?? fee - commission);
+            if (![fee,commission,earning].every(n=>Number.isFinite(n) && n>=0) || Math.abs(fee-commission-earning)>0.01) return {status:409,message:"Booking amounts are inconsistent"};
+            const payment = await tx.payments.create({data:{
+                session_id:booking.id,client_id:booking.client_id,instructor_id:booking.instructor_id,
+                payment_method:method.toUpperCase() as any,transaction_status:"PENDING",amount:fee,
+                platform_commission:commission,instructor_earning:earning,
+                invoice_number:`INV-${crypto.randomUUID()}`,
+            }});
+            return {status:201,payment,currency:booking.instructors.currency || "INR"};
         });
-
-        if (!booking) {
-            return res.status(404).json({
-                success: false,
-                message: "Booking not found",
-            });
-        }
-
-        if (booking.clients.user_id !== userId) {
-            return res.status(403).json({
-                success: false,
-                message: "Only the booking client can initiate payment",
-            });
-        }
-
-        if (booking.payment_status === "PAID") {
-            return res.status(400).json({
-                success: false,
-                message: "This booking is already paid",
-            });
-        }
-
-        const fee = Number(booking.session_fee || 0);
-        const commission = Number(booking.platform_fee || Math.round(fee * 0.10));
-        const earning = Number(booking.instructor_amount || (fee - commission));
-
-        const method = payment_method && ["RAZORPAY", "UPI", "CARD", "NET_BANKING", "WALLET", "CASH", "OTHER"].includes(String(payment_method).toUpperCase())
-            ? String(payment_method).toUpperCase() as any
-            : "RAZORPAY";
-
-        const payment = await prisma.payments.create({
-            data: {
-                session_id: booking.id,
-                client_id: booking.client_id,
-                instructor_id: booking.instructor_id,
-                payment_method: method,
-                transaction_status: "PENDING",
-                amount: fee,
-                platform_commission: commission,
-                instructor_earning: earning,
-                invoice_number: `INV-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
-            },
-        });
-
-        return res.status(201).json({
-            success: true,
-            message: "Payment intent initialized successfully",
-            data: {
-                payment_id: payment.id,
-                invoice_number: payment.invoice_number,
-                amount: Number(payment.amount),
-                currency: "INR",
-                transaction_status: payment.transaction_status,
-                payment_method: payment.payment_method,
-            },
-        });
+        if (!result.payment) return res.status(result.status).json({success:false,message:result.message});
+        const payment = result.payment;
+        return res.status(result.status).json({success:true,message:"Payment record initialized; no payment has been collected",data:{payment_id:payment.id,invoice_number:payment.invoice_number,amount:Number(payment.amount),currency:result.currency,transaction_status:payment.transaction_status,payment_method:payment.payment_method,processing_available:false}});
     } catch (error: any) {
-        console.error("Create payment intent error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to initialize payment intent",
-        });
+        console.error("Create payment intent failed", {code:error.code});
+        return res.status(500).json({success:false,message:"Failed to initialize payment intent"});
     }
 }
 
@@ -162,8 +117,8 @@ export async function createPaymentIntent(req: Request, res: Response) {
 export async function getMyInstructorPayouts(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
-        const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
-        const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "20"), 10)));
+        const page = Math.max(1, (parseInt(String(req.query.page || "1"), 10) || 1));
+        const limit = Math.min(50, Math.max(1, (parseInt(String(req.query.limit || "20"), 10) || 20)));
         const skip = (page - 1) * limit;
 
         if (!userId) {

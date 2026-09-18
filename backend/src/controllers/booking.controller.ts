@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
+import { parseClock, validateBookingWindow, BookingInputError, slotContains } from "../utils/bookingValidation";
 
 // Safe projection for Booking / Session records
 const bookingInclude = {
@@ -49,16 +50,7 @@ const bookingInclude = {
 /**
  * Normalizes time string "HH:MM" or "HH:MM:SS" into a 1970-01-01 Date object for comparison
  */
-function parseTimeString(timeStr: string | Date): Date {
-    if (timeStr instanceof Date) {
-        return new Date(1970, 0, 1, timeStr.getHours(), timeStr.getMinutes(), timeStr.getSeconds());
-    }
-    const parts = String(timeStr).split(":");
-    const hours = parseInt(parts[0] || "0", 10);
-    const minutes = parseInt(parts[1] || "0", 10);
-    const seconds = parseInt(parts[2] || "0", 10);
-    return new Date(1970, 0, 1, hours, minutes, seconds);
-}
+const parseTimeString = parseClock;
 
 /**
  * POST /api/bookings
@@ -77,7 +69,7 @@ export async function createBooking(req: Request, res: Response) {
             notes,
             is_trial,
             location,
-        } = req.body;
+        } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -92,6 +84,11 @@ export async function createBooking(req: Request, res: Response) {
                 message: "instructor_id, session_date, start_time, and end_time are required",
             });
         }
+
+        const window = validateBookingWindow(session_date, start_time, end_time);
+        if (is_trial !== undefined && typeof is_trial !== "boolean") throw new BookingInputError("is_trial must be a boolean");
+        if (session_mode !== undefined && !["ONLINE", "OFFLINE", "HYBRID"].includes(session_mode)) throw new BookingInputError("Invalid session_mode");
+        if (typeof instructor_id !== "string" || !/^[0-9a-f-]{36}$/i.test(instructor_id)) throw new BookingInputError("Invalid instructor_id");
 
         // 1. Get or create client profile
         let client = await prisma.clients.findUnique({
@@ -134,51 +131,22 @@ export async function createBooking(req: Request, res: Response) {
             });
         }
 
-        // 3. Validate Date & Time Range
-        const parsedDate = new Date(session_date);
-        if (isNaN(parsedDate.getTime())) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid session_date format (expected YYYY-MM-DD)",
-            });
-        }
-
-        // Prevent past date bookings
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const bookingDateOnly = new Date(parsedDate);
-        bookingDateOnly.setHours(0, 0, 0, 0);
-        if (bookingDateOnly < today) {
-            return res.status(400).json({
-                success: false,
-                message: "Cannot book sessions in the past",
-            });
-        }
-
-        const parsedStartTime = parseTimeString(start_time);
-        const parsedEndTime = parseTimeString(end_time);
-
-        if (parsedStartTime >= parsedEndTime) {
-            return res.status(400).json({
-                success: false,
-                message: "start_time must be strictly before end_time",
-            });
-        }
-
-        const durationMinutes = Math.round((parsedEndTime.getTime() - parsedStartTime.getTime()) / (1000 * 60));
-        if (durationMinutes < 15 || durationMinutes > 480) {
-            return res.status(400).json({
-                success: false,
-                message: "Session duration must be between 15 and 480 minutes",
-            });
-        }
+        const parsedDate = window.date;
+        const parsedStartTime = window.start;
+        const parsedEndTime = window.end;
+        const durationMinutes = window.duration;
+        if (instructor.profile_status !== "PUBLISHED") throw new BookingInputError("Instructor profile is not published");
+        if (!slotContains(instructor.availability, parsedDate, parsedStartTime, parsedEndTime)) throw new BookingInputError("Selected time is outside the instructor's published availability");
+        if (is_trial && durationMinutes !== (instructor.trial_duration_minutes ?? 30)) throw new BookingInputError("Trial duration must match the instructor's trial duration");
 
         // 4. Validate Service if provided
         let serviceIdNum: number | null = null;
         let serviceName = "1-on-1 Yoga Session";
         if (service_id !== undefined && service_id !== null) {
-            serviceIdNum = parseInt(String(service_id), 10);
+            serviceIdNum = Number(service_id);
+            if (!Number.isInteger(serviceIdNum) || serviceIdNum <= 0) throw new BookingInputError("Invalid service_id");
             const matchedService = instructor.instructor_services.find((s) => s.service_id === serviceIdNum);
+            if (!matchedService) throw new BookingInputError("Instructor does not offer this service");
             if (matchedService) {
                 serviceName = matchedService.services.service_name;
             }
@@ -192,10 +160,10 @@ export async function createBooking(req: Request, res: Response) {
             } else if (instructor.trial_session_price !== null && Number(instructor.trial_session_price) >= 0) {
                 sessionFee = Number(instructor.trial_session_price);
             } else {
-                sessionFee = Math.round((Number(instructor.hourly_rate || 1000) / 60) * durationMinutes);
+                sessionFee = Math.round((Number(instructor.hourly_rate ?? 1000) / 60) * durationMinutes);
             }
         } else {
-            const hourlyRate = Number(instructor.hourly_rate || 1000);
+            const hourlyRate = Number(instructor.hourly_rate ?? 1000);
             sessionFee = Math.round((hourlyRate / 60) * durationMinutes);
         }
 
@@ -205,8 +173,15 @@ export async function createBooking(req: Request, res: Response) {
         // 6. Double-booking Protection inside Database Transaction with concurrency lock
         const newBooking = await prisma.$transaction(async (tx) => {
             // Acquire transaction-scoped advisory lock for the instructor and date to prevent race conditions
-            const lockKey = `inst_sched_${instructor.id}_${session_date}`;
+            const lockKey = `inst_sched_${instructor.id}_${parsedDate.toISOString().slice(0, 10)}`;
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+            if (is_trial) {
+                const trialKey = `trial_${instructor.id}_${client.id}`;
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${trialKey}))`;
+                const used = await tx.instructor_trial_sessions.findUnique({where:{instructor_id_client_id:{instructor_id:instructor.id,client_id:client.id}}});
+                if (used) throw new BookingInputError("A trial has already been booked with this instructor");
+            }
 
             // Check for overlapping confirmed or pending sessions for this instructor on this date
             const existingSessions = await tx.sessions.findMany({
@@ -254,6 +229,8 @@ export async function createBooking(req: Request, res: Response) {
                 include: bookingInclude,
             });
 
+            if (is_trial) await tx.instructor_trial_sessions.create({data:{instructor_id:instructor.id,client_id:client.id,session_id:created.id}});
+
             // Create notification for instructor
             await tx.notifications.create({
                 data: {
@@ -274,6 +251,8 @@ export async function createBooking(req: Request, res: Response) {
             data: newBooking,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         if (error.message === "CONFLICT_SLOT_UNAVAILABLE") {
             return res.status(409).json({
                 success: false,
@@ -296,8 +275,8 @@ export async function createBooking(req: Request, res: Response) {
 export async function getMyClientBookings(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
-        const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
-        const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "10"), 10)));
+        const page = Math.max(1, (parseInt(String(req.query.page || "1"), 10) || 1));
+        const limit = Math.min(50, Math.max(1, (parseInt(String(req.query.limit || "10"), 10) || 10)));
         const skip = (page - 1) * limit;
         const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
         const timeframe = req.query.timeframe ? String(req.query.timeframe).toLowerCase() : undefined; // "upcoming" | "past"
@@ -359,6 +338,8 @@ export async function getMyClientBookings(req: Request, res: Response) {
             data: bookings,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Get client bookings error:", error);
         return res.status(500).json({
             success: false,
@@ -374,8 +355,8 @@ export async function getMyClientBookings(req: Request, res: Response) {
 export async function getMyInstructorBookings(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
-        const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
-        const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "10"), 10)));
+        const page = Math.max(1, (parseInt(String(req.query.page || "1"), 10) || 1));
+        const limit = Math.min(50, Math.max(1, (parseInt(String(req.query.limit || "10"), 10) || 10)));
         const skip = (page - 1) * limit;
         const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
         const timeframe = req.query.timeframe ? String(req.query.timeframe).toLowerCase() : undefined;
@@ -436,6 +417,8 @@ export async function getMyInstructorBookings(req: Request, res: Response) {
             data: bookings,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Get instructor bookings error:", error);
         return res.status(500).json({
             success: false,
@@ -490,6 +473,8 @@ export async function getBookingById(req: Request, res: Response) {
             data: booking,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Get booking detail error:", error);
         return res.status(500).json({
             success: false,
@@ -545,7 +530,7 @@ export async function acceptBooking(req: Request, res: Response) {
 
         const updated = await prisma.$transaction(async (tx) => {
             const resSession = await tx.sessions.update({
-                where: { id: bookingId },
+                where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
                 data: {
                     session_status: "CONFIRMED",
                     updated_at: new Date(),
@@ -572,6 +557,8 @@ export async function acceptBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Accept booking error:", error);
         return res.status(500).json({
             success: false,
@@ -588,7 +575,7 @@ export async function rejectBooking(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
         const bookingId = String(req.params.id);
-        const { reason } = req.body;
+        const { reason } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -628,7 +615,7 @@ export async function rejectBooking(req: Request, res: Response) {
 
         const updated = await prisma.$transaction(async (tx) => {
             const resSession = await tx.sessions.update({
-                where: { id: bookingId },
+                where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
                 data: {
                     session_status: "CANCELLED",
                     cancellation_reason: reason ? String(reason).slice(0, 500) : "Declined by instructor",
@@ -657,6 +644,8 @@ export async function rejectBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Reject booking error:", error);
         return res.status(500).json({
             success: false,
@@ -716,7 +705,7 @@ export async function completeBooking(req: Request, res: Response) {
 
         const updated = await prisma.$transaction(async (tx) => {
             const resSession = await tx.sessions.update({
-                where: { id: bookingId },
+                where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
                 data: {
                     session_status: "COMPLETED",
                     updated_at: new Date(),
@@ -752,6 +741,8 @@ export async function completeBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Complete booking error:", error);
         return res.status(500).json({
             success: false,
@@ -769,7 +760,7 @@ export async function cancelBooking(req: Request, res: Response) {
         const userId = req.user?.userId;
         const userRole = req.user?.role;
         const bookingId = String(req.params.id);
-        const { reason } = req.body;
+        const { reason } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -813,7 +804,7 @@ export async function cancelBooking(req: Request, res: Response) {
 
         const updated = await prisma.$transaction(async (tx) => {
             const resSession = await tx.sessions.update({
-                where: { id: bookingId },
+                where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
                 data: {
                     session_status: "CANCELLED",
                     cancellation_reason: reason ? String(reason).slice(0, 500) : "Cancelled by user",
@@ -844,6 +835,8 @@ export async function cancelBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         console.error("Cancel booking error:", error);
         return res.status(500).json({
             success: false,
@@ -861,7 +854,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
         const userId = req.user?.userId;
         const userRole = req.user?.role;
         const bookingId = String(req.params.id);
-        const { new_session_date, new_start_time, new_end_time, reason } = req.body;
+        const { new_session_date, new_start_time, new_end_time, reason } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -910,18 +903,13 @@ export async function rescheduleBooking(req: Request, res: Response) {
             });
         }
 
-        const parsedDate = new Date(new_session_date);
-        const parsedStart = parseTimeString(new_start_time);
-        const parsedEnd = parseTimeString(new_end_time);
-
-        if (parsedStart >= parsedEnd) {
-            return res.status(400).json({
-                success: false,
-                message: "new_start_time must be strictly before new_end_time",
-            });
-        }
-
-        const durationMinutes = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / (1000 * 60));
+        const window = validateBookingWindow(new_session_date, new_start_time, new_end_time);
+        const parsedDate = window.date, parsedStart = window.start, parsedEnd = window.end;
+        const durationMinutes = window.duration;
+        if (!["PENDING", "CONFIRMED", "RESCHEDULED"].includes(booking.session_status || "")) throw new BookingInputError("This session cannot be rescheduled");
+        if (durationMinutes !== booking.duration_minutes) throw new BookingInputError("Rescheduling must preserve the original duration and price");
+        const availability = await prisma.availability.findMany({where:{instructor_id:booking.instructor_id}});
+        if (!slotContains(availability, parsedDate, parsedStart, parsedEnd)) throw new BookingInputError("Selected time is outside the instructor's published availability");
 
         // Reschedule in database transaction with double-booking check and concurrency lock
         const updated = await prisma.$transaction(async (tx) => {
@@ -948,7 +936,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
             }
 
             const resSession = await tx.sessions.update({
-                where: { id: bookingId },
+                where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
                 data: {
                     session_date: parsedDate,
                     start_time: parsedStart,
@@ -981,6 +969,8 @@ export async function rescheduleBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
+        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         if (error.message === "CONFLICT_SLOT_UNAVAILABLE") {
             return res.status(409).json({
                 success: false,

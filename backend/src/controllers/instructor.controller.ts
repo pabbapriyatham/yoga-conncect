@@ -1136,7 +1136,7 @@ function parseTimeStringToDate(timeStr: string): Date | null {
         return null;
     }
 
-    const d = new Date(1970, 0, 1, hours, minutes, seconds);
+    const d = new Date(Date.UTC(1970, 0, 1, hours, minutes, seconds));
     return d;
 }
 
@@ -1169,8 +1169,8 @@ export async function getMyAvailability(
         const formatted = availability.map((slot) => ({
             id: slot.id,
             day_of_week: slot.day_of_week,
-            start_time: slot.start_time.toTimeString().slice(0, 5),
-            end_time: slot.end_time.toTimeString().slice(0, 5),
+            start_time: slot.start_time.toISOString().slice(11, 16),
+            end_time: slot.end_time.toISOString().slice(11, 16),
             is_available: slot.is_available ?? true,
         }));
 
@@ -1266,8 +1266,8 @@ export async function updateMyAvailability(
                 });
             }
 
-            const startMin = startDate.getHours() * 60 + startDate.getMinutes();
-            const endMin = endDate.getHours() * 60 + endDate.getMinutes();
+            const startMin = startDate.getUTCHours() * 60 + startDate.getUTCMinutes();
+            const endMin = endDate.getUTCHours() * 60 + endDate.getUTCMinutes();
 
             if (startMin >= endMin) {
                 return res.status(400).json({
@@ -1332,8 +1332,8 @@ export async function updateMyAvailability(
         const formatted = newAvailability.map((slot) => ({
             id: slot.id,
             day_of_week: slot.day_of_week,
-            start_time: slot.start_time.toTimeString().slice(0, 5),
-            end_time: slot.end_time.toTimeString().slice(0, 5),
+            start_time: slot.start_time.toISOString().slice(11, 16),
+            end_time: slot.end_time.toISOString().slice(11, 16),
             is_available: slot.is_available ?? true,
         }));
 
