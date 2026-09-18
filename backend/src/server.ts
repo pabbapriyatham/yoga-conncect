@@ -15,6 +15,9 @@ import bookingRoutes from "./routes/booking.routes";
 import notificationRoutes from "./routes/notification.routes";
 import paymentRoutes from "./routes/payment.routes";
 
+import { prisma, pool } from "./lib/prisma";
+import { originAllowed, createAuthLimiter } from "./middleware/security.middleware";
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -22,40 +25,16 @@ const PORT = process.env.PORT || 3000;
 app.use(helmet());
 app.use(morgan("dev"));
 
-// CORS configuration supporting localhost dev and environment URLs
-const allowedOrigins = [
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:4173",
-    "http://localhost:8080",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:3000",
-];
-
-if (process.env.FRONTEND_URL) {
-    allowedOrigins.push(process.env.FRONTEND_URL);
-}
-
-app.use(
-    cors({
-        origin: (origin, callback) => {
-            // Allow requests with no origin (e.g. mobile apps, curl, Postman)
-            if (!origin) return callback(null, true);
-            if (
-                allowedOrigins.includes(origin) ||
-                origin.startsWith("http://localhost:") ||
-                origin.startsWith("http://127.0.0.1:") ||
-                process.env.NODE_ENV !== "production"
-            ) {
-                return callback(null, true);
-            }
-            return callback(null, true); // Allow during development
-        },
-        credentials: true,
-        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization", "Accept"],
-    })
-);
+// Browser allowlist; bearer-token APIs remain accessible to non-browser clients.
+app.use(cors({
+    origin: (origin, callback) => {
+        if (originAllowed(origin)) return callback(null, true);
+        callback(Object.assign(new Error("Origin is not allowed"), {status:403}));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+}));
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
@@ -76,6 +55,18 @@ app.get("/api/health", (_req: Request, res: Response) => {
         message: "Yogasphere API is healthy",
     });
 });
+
+// Readiness reports dependency health separately from process liveness.
+app.get("/api/ready", async (_req: Request, res: Response) => {
+    try {
+        await prisma.$queryRaw`SELECT 1`;
+        res.json({success:true,message:"Database is ready"});
+    } catch {
+        res.status(503).json({success:false,message:"Database is unavailable"});
+    }
+});
+
+app.use("/api/auth", createAuthLimiter());
 
 // Core API Routes
 app.use("/api/auth", authRoutes);
@@ -101,7 +92,8 @@ app.use((req: Request, res: Response) => {
 
 // Central Error Handling Middleware
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    console.error("Unhandled Error:", err);
+    // Parser errors can carry the submitted body, including passwords.
+    console.error("Request failed", { name: err.name, status: err.status || 500 });
 
     // JSON syntax parse error
     if (err instanceof SyntaxError && "body" in err) {
@@ -123,8 +115,19 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     });
 });
 
-app.listen(PORT, () => {
-    console.log(`🚀 Yogasphere API running on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+    const server = app.listen(PORT, () => {
+        console.log(`Yogasphere API running on http://localhost:${PORT}`);
+    });
+    const shutdown = () => {
+        const timeout = setTimeout(() => process.exit(1), 10000);
+        timeout.unref();
+        server.close(async () => {
+            try { await prisma.$disconnect(); await pool.end(); } finally { clearTimeout(timeout); }
+        });
+    };
+    process.once("SIGTERM", shutdown);
+    process.once("SIGINT", shutdown);
+}
 
 export default app;

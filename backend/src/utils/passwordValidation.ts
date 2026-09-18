@@ -16,6 +16,9 @@ export interface PasswordValidationResult {
  */
 export function validatePassword(password: unknown): PasswordValidationResult {
   const errors: string[] = [];
+  if (typeof password === "string" && Buffer.byteLength(password, "utf8") > 72) {
+    errors.push("Password must not exceed 72 UTF-8 bytes");
+  }
 
   if (typeof password !== "string" || password.length < 8) {
     errors.push("Password must be at least 8 characters");

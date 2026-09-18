@@ -12,10 +12,13 @@ export async function register(req: Request, res: Response) {
             phone,
             password,
             role,
-        } = req.body;
+        } = req.body || {};
 
         // 1. Check required fields
-        if (!full_name || !email || !password || !role) {
+        if (typeof full_name !== "string" || !full_name.trim() || full_name.trim().length > 150 ||
+            typeof email !== "string" || email.trim().length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+            typeof password !== "string" || !role ||
+            (phone != null && (typeof phone !== "string" || phone.trim().length > 20))) {
             return res.status(400).json({
                 success: false,
                 message: "Full name, email, password and role are required",
@@ -59,33 +62,38 @@ export async function register(req: Request, res: Response) {
         // 4. Hash password
         const passwordHash = await bcrypt.hash(password, 12);
 
-        // 5. Create user
-        const user = await prisma.users.create({
+        // Create both records atomically; a failed profile must not strand a user.
+        const user = await prisma.$transaction(async tx => {
+        const created = await tx.users.create({
             data: {
                 full_name: full_name.trim(),
                 email: email.toLowerCase().trim(),
-                phone: phone || null,
+                phone: phone?.trim() || null,
                 password_hash: passwordHash,
                 role,
+                account_status: role === "CLIENT" ? "ACTIVE" : "PENDING",
             },
         });
 
         // 6. Create the appropriate profile
         if (role === "CLIENT") {
-            await prisma.clients.create({
+            await tx.clients.create({
                 data: {
-                    user_id: user.id,
+                    user_id: created.id,
                 },
             });
         }
 
         if (role === "INSTRUCTOR") {
-            await prisma.instructors.create({
+            await tx.instructors.create({
                 data: {
-                    user_id: user.id,
+                    user_id: created.id,
                 },
             });
         }
+
+        return created;
+        });
 
         // 7. Never return password_hash
         return res.status(201).json({
@@ -100,8 +108,9 @@ export async function register(req: Request, res: Response) {
             },
         });
 
-    } catch (error) {
-        console.error("Registration error:", error);
+    } catch (error: any) {
+        if (error.code === "P2002") return res.status(409).json({success:false,message:"An account with this email or phone already exists"});
+        console.error("Registration failed", {code:error.code});
 
         return res.status(500).json({
             success: false,
@@ -111,9 +120,9 @@ export async function register(req: Request, res: Response) {
 }
 export async function login(req: Request, res: Response) {
     try {
-        const { email, password } = req.body;
+        const { email, password } = req.body || {};
 
-        if (!email || !password) {
+        if (typeof email !== "string" || !email.trim() || email.length > 255 || typeof password !== "string" || !password || Buffer.byteLength(password, "utf8") > 72) {
             return res.status(400).json({
                 success: false,
                 message: "Email and password are required",

@@ -1,5 +1,6 @@
 import multer from "multer";
 import { Request, Response, NextFunction } from "express";
+import { matchesFileSignature } from "../utils/uploadValidation";
 
 const storage = multer.memoryStorage();
 
@@ -66,6 +67,9 @@ export const uploadCertificate = (req: Request, res: Response, next: NextFunctio
                 message: err.message || "Invalid file upload",
             });
         }
+        if (req.file && !matchesFileSignature(req.file.buffer, req.file.mimetype)) {
+            return res.status(400).json({success:false,message:"Certificate content does not match its declared file type"});
+        }
         next();
     });
 };
@@ -88,6 +92,9 @@ export const uploadGalleryImage = (req: Request, res: Response, next: NextFuncti
                 success: false,
                 message: err.message || "Invalid image upload",
             });
+        }
+        if (req.file && !matchesFileSignature(req.file.buffer, req.file.mimetype)) {
+            return res.status(400).json({success:false,message:"Image content does not match its declared file type"});
         }
         next();
     });
