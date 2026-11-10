@@ -11,6 +11,7 @@ import {
     cancelBooking,
     rescheduleBooking,
 } from "../controllers/booking.controller";
+import { validateUuidParam } from "../middleware/validateUuidParam";
 
 const router = Router();
 
@@ -19,13 +20,13 @@ router.post("/", authenticate, requireRole("CLIENT"), createBooking);
 router.get("/me", authenticate, requireRole("CLIENT"), getMyClientBookings);
 
 // Instructor / Participant actions
-router.patch("/:id/accept", authenticate, requireRole("INSTRUCTOR"), acceptBooking);
-router.patch("/:id/reject", authenticate, requireRole("INSTRUCTOR"), rejectBooking);
-router.patch("/:id/complete", authenticate, completeBooking);
-router.post("/:id/cancel", authenticate, cancelBooking);
-router.post("/:id/reschedule", authenticate, rescheduleBooking);
+router.patch("/:id/accept", authenticate, requireRole("INSTRUCTOR"), validateUuidParam("id", "booking ID"), acceptBooking);
+router.patch("/:id/reject", authenticate, requireRole("INSTRUCTOR"), validateUuidParam("id", "booking ID"), rejectBooking);
+router.patch("/:id/complete", authenticate, validateUuidParam("id", "booking ID"), completeBooking);
+router.post("/:id/cancel", authenticate, validateUuidParam("id", "booking ID"), cancelBooking);
+router.post("/:id/reschedule", authenticate, validateUuidParam("id", "booking ID"), rescheduleBooking);
 
 // Detail lookup (permission enforced in controller)
-router.get("/:id", authenticate, getBookingById);
+router.get("/:id", authenticate, validateUuidParam("id", "booking ID"), getBookingById);
 
 export default router;

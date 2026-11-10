@@ -94,31 +94,28 @@ export async function updateMyClientProfile(req: Request, res: Response) {
         } = {};
 
         if (body.date_of_birth !== undefined) {
-            clientData.date_of_birth = body.date_of_birth ? new Date(body.date_of_birth) : null;
+            if (body.date_of_birth === null || body.date_of_birth === "") {
+                clientData.date_of_birth = null;
+            } else if (typeof body.date_of_birth !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.date_of_birth)) {
+                return res.status(400).json({ success: false, message: "date_of_birth must use YYYY-MM-DD format" });
+            } else {
+                const parsed = new Date(`${body.date_of_birth}T00:00:00.000Z`);
+                if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== body.date_of_birth) {
+                    return res.status(400).json({ success: false, message: "date_of_birth must be a valid calendar date" });
+                }
+                clientData.date_of_birth = parsed;
+            }
         }
-        if (body.gender !== undefined) {
-            clientData.gender = typeof body.gender === "string" ? body.gender.trim() : null;
-        }
-        if (body.emergency_contact !== undefined) {
-            clientData.emergency_contact = typeof body.emergency_contact === "string" ? body.emergency_contact.trim() : null;
-        }
-        if (body.emergency_contact_name !== undefined) {
-            clientData.emergency_contact_name = typeof body.emergency_contact_name === "string" ? body.emergency_contact_name.trim() : null;
-        }
-        if (body.health_conditions !== undefined) {
-            clientData.health_conditions = typeof body.health_conditions === "string" ? body.health_conditions.trim() : null;
-        }
-        if (body.yoga_experience !== undefined) {
-            clientData.yoga_experience = typeof body.yoga_experience === "string" ? body.yoga_experience.trim() : null;
-        }
-        if (body.fitness_goals !== undefined) {
-            clientData.fitness_goals = typeof body.fitness_goals === "string" ? body.fitness_goals.trim() : null;
-        }
-        if (body.preferred_session_type !== undefined) {
-            clientData.preferred_session_type = typeof body.preferred_session_type === "string" ? body.preferred_session_type.trim() : null;
-        }
-        if (body.preferred_language !== undefined) {
-            clientData.preferred_language = typeof body.preferred_language === "string" ? body.preferred_language.trim() : null;
+        const clientStringFields = [
+            "gender", "emergency_contact", "emergency_contact_name", "health_conditions",
+            "yoga_experience", "fitness_goals", "preferred_session_type", "preferred_language",
+        ] as const;
+        for (const field of clientStringFields) {
+            if (body[field] === undefined) continue;
+            if (body[field] !== null && typeof body[field] !== "string") {
+                return res.status(400).json({ success: false, message: `${field} must be a string or null` });
+            }
+            (clientData as any)[field] = body[field] === null ? null : body[field].trim();
         }
 
         clientData.updated_at = new Date();
@@ -131,14 +128,23 @@ export async function updateMyClientProfile(req: Request, res: Response) {
             updated_at?: Date;
         } = {};
 
-        if (body.full_name !== undefined && typeof body.full_name === "string" && body.full_name.trim().length > 0) {
+        if (body.full_name !== undefined) {
+            if (typeof body.full_name !== "string" || !body.full_name.trim() || body.full_name.trim().length > 150) {
+                return res.status(400).json({ success: false, message: "full_name must be a non-empty string of at most 150 characters" });
+            }
             userData.full_name = body.full_name.trim();
         }
         if (body.phone !== undefined) {
-            userData.phone = typeof body.phone === "string" ? body.phone.trim() : null;
+            if (body.phone !== null && (typeof body.phone !== "string" || body.phone.trim().length > 20)) {
+                return res.status(400).json({ success: false, message: "phone must be a string of at most 20 characters or null" });
+            }
+            userData.phone = body.phone === null ? null : body.phone.trim() || null;
         }
         if (body.profile_photo !== undefined) {
-            userData.profile_photo = typeof body.profile_photo === "string" ? body.profile_photo.trim() : null;
+            if (body.profile_photo !== null && typeof body.profile_photo !== "string") {
+                return res.status(400).json({ success: false, message: "profile_photo must be a string or null" });
+            }
+            userData.profile_photo = body.profile_photo === null ? null : body.profile_photo.trim() || null;
         }
 
         if (Object.keys(userData).length > 0) {
@@ -171,6 +177,9 @@ export async function updateMyClientProfile(req: Request, res: Response) {
             data: updatedClient,
         });
     } catch (error: any) {
+        if (error.code === "P2002") {
+            return res.status(409).json({ success: false, message: "That phone number is already in use" });
+        }
         console.error("Update client profile error:", error);
         return res.status(500).json({
             success: false,

@@ -12,8 +12,14 @@ async function getOptionalClientId(req: Request): Promise<string | null> {
         const token = authHeader.split(" ")[1];
         const jwtSecret = process.env.JWT_SECRET;
         if (!jwtSecret) return null;
-        const decoded = jwt.verify(token, jwtSecret) as any;
-        if (decoded?.role !== "CLIENT" || !decoded?.userId) return null;
+        const decoded = jwt.verify(token, jwtSecret, { algorithms: ["HS256"] }) as any;
+        if (typeof decoded?.userId !== "string") return null;
+
+        const user = await prisma.users.findUnique({
+            where: { id: decoded.userId },
+            select: { role: true, account_status: true },
+        });
+        if (!user || user.role !== "CLIENT" || user.account_status !== "ACTIVE") return null;
 
         const client = await prisma.clients.findUnique({
             where: { user_id: decoded.userId },
@@ -58,6 +64,28 @@ export async function getPublicInstructors(req: Request, res: Response) {
                 account_status: "ACTIVE",
             },
         };
+
+        if (teaching_mode !== undefined && (typeof teaching_mode !== "string" || !["ONLINE", "OFFLINE", "HYBRID"].includes(teaching_mode.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid teaching_mode filter" });
+        }
+        for (const [name, value] of [["featured", featured], ["verified_only", verified_only]] as const) {
+            if (value !== undefined && (typeof value !== "string" || !["true", "false"].includes(value.toLowerCase()))) {
+                return res.status(400).json({ success: false, message: `${name} must be true or false` });
+            }
+        }
+        for (const [name, value] of [["min_price", min_price], ["max_price", max_price], ["min_rating", min_rating], ["min_experience", min_experience]] as const) {
+            if (value !== undefined && (typeof value !== "string" || value.trim() === "" || !Number.isFinite(Number(value)) || Number(value) < 0)) {
+                return res.status(400).json({ success: false, message: `${name} must be a non-negative number` });
+            }
+        }
+        if (min_price !== undefined && max_price !== undefined && Number(min_price) > Number(max_price)) {
+            return res.status(400).json({ success: false, message: "min_price cannot exceed max_price" });
+        }
+        for (const [name, value] of [["style_id", style_id], ["service_id", service_id], ["condition_id", condition_id]] as const) {
+            if (value !== undefined && (typeof value !== "string" || !/^\d+$/.test(value) || Number(value) < 1)) {
+                return res.status(400).json({ success: false, message: `${name} must be a positive integer` });
+            }
+        }
 
         if (typeof city === "string" && city.trim()) {
             where.city = {
@@ -240,6 +268,8 @@ export async function getPublicInstructors(req: Request, res: Response) {
             currency: inst.currency,
             offers_free_trial: inst.offers_free_trial,
             trial_duration_minutes: inst.trial_duration_minutes,
+            session_duration_minutes: inst.session_duration_minutes,
+            timezone: inst.timezone,
             city: inst.city,
             state: inst.state,
             country: inst.country,
@@ -305,6 +335,7 @@ export async function getPublicInstructorById(req: Request, res: Response) {
                     { id: id },
                     { user_id: id },
                 ],
+                profile_status: "PUBLISHED",
                 users_instructors_user_idTousers: {
                     account_status: "ACTIVE",
                 },
@@ -473,6 +504,9 @@ export async function getPublicInstructorById(req: Request, res: Response) {
             currency: instructor.currency,
             offers_free_trial: instructor.offers_free_trial,
             trial_duration_minutes: instructor.trial_duration_minutes,
+            session_duration_minutes: instructor.session_duration_minutes,
+            timezone: instructor.timezone,
+            availability_timezone_confirmed: instructor.availability_timezone_confirmed,
             city: instructor.city,
             state: instructor.state,
             country: instructor.country,

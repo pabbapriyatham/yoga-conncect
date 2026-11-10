@@ -14,12 +14,16 @@ import reviewRoutes from "./routes/review.routes";
 import bookingRoutes from "./routes/booking.routes";
 import notificationRoutes from "./routes/notification.routes";
 import paymentRoutes from "./routes/payment.routes";
+import { handleRazorpayWebhook } from "./controllers/payment.controller";
+import { assertRazorpayConfiguration } from "./lib/razorpay";
 
 import { prisma, pool } from "./lib/prisma";
 import { originAllowed, createAuthLimiter } from "./middleware/security.middleware";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+if (process.env.NODE_ENV === "production") assertRazorpayConfiguration();
 
 // Security & utility middleware
 app.use(helmet());
@@ -35,6 +39,9 @@ app.use(cors({
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Accept"],
 }));
+
+// Razorpay signs the exact request bytes. This route must precede JSON parsing.
+app.post("/api/payments/webhook", express.raw({ type: "application/json", limit: "1mb" }), handleRazorpayWebhook);
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
@@ -116,8 +123,8 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 if (require.main === module) {
-    const server = app.listen(PORT, () => {
-        console.log(`Yogasphere API running on http://localhost:${PORT}`);
+    const server = app.listen(Number(PORT), "0.0.0.0", () => {
+        console.log(`Server running on port ${PORT}`);
     });
     const shutdown = () => {
         const timeout = setTimeout(() => process.exit(1), 10000);

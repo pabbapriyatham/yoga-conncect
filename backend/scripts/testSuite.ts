@@ -1,7 +1,20 @@
 import "dotenv/config";
-import jwt from "jsonwebtoken";
+import bcrypt from "bcrypt";
+import { randomUUID } from "node:crypto";
+import { assertDedicatedTestDatabase } from "../src/utils/testDatabaseSafety";
+import { supabase } from "../src/lib/supabase";
 
-const BASE_URL = "http://localhost:3000";
+assertDedicatedTestDatabase(process.env);
+process.env.DATABASE_URL=process.env.TEST_DATABASE_URL;
+const {prisma,pool}=require("../src/lib/prisma");
+let BASE_URL = "";
+let server: any;
+const createdUserIds: string[] = [];
+const createdStyleIds: number[] = [];
+const createdServiceIds: number[] = [];
+const createdConditionIds: number[] = [];
+const createdLanguageIds: number[] = [];
+const storageCleanup: Array<{bucket: string; path: string}> = [];
 
 interface TestResult {
     name: string;
@@ -29,7 +42,26 @@ function assert(condition: boolean, msg: string) {
 async function main() {
     console.log("🚀 Starting Yogasphere Comprehensive Phase 3 Backend Test Suite...\n");
 
-    const jwtSecret = process.env.JWT_SECRET || "yogasphere-development-secret-2026-change-this";
+    const app=require('../src/server').default;
+    server=app.listen(0,'127.0.0.1');
+    await new Promise<void>(resolve=>server.once('listening',resolve));
+    BASE_URL=`http://127.0.0.1:${server.address().port}`;
+    const suffix=randomUUID();
+    const styles=[],services=[],conditions=[],languages=[];
+    for(let n=0;n<2;n++) {
+        const style = await prisma.yoga_styles.create({data:{style_name:`test-style-${suffix}-${n}`}});
+        styles.push(style); createdStyleIds.push(style.id);
+        const service = await prisma.services.create({data:{service_name:`test-service-${suffix}-${n}`}});
+        services.push(service); createdServiceIds.push(service.id);
+    }
+    const condition = await prisma.conditions.create({data:{condition_name:`test-condition-${suffix}`}});
+    conditions.push(condition); createdConditionIds.push(condition.id);
+    for(let n=0;n<3;n++) {
+        const language = await prisma.languages.create({data:{language_name:`test-language-${suffix}-${n}`,language_code:randomUUID().slice(0,8)}});
+        languages.push(language); createdLanguageIds.push(language.id);
+    }
+    async function login(email:string,password:string){const r=await fetch(`${BASE_URL}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});const j=await r.json() as any;assert(r.status===200,'Real login failed');return j.token;}
+    async function extraClient(){const email=`extra-${randomUUID()}@example.test`;const r=await fetch(`${BASE_URL}/api/auth/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password:'SecurePassword123!',full_name:'Test Client',role:'CLIENT'})});const j=await r.json() as any;assert(r.status===201,'Test client registration failed');createdUserIds.push(j.user.id);return login(email,'SecurePassword123!');}
 
     // 1. Health & Welcome
     await runTest("GET /api/health", async () => {
@@ -85,11 +117,9 @@ async function main() {
     });
 
     // 4. Admin Auth
-    const adminToken = jwt.sign(
-        { userId: "f93d395c-9c6a-4938-a28f-7f61c37b98d1", role: "ADMIN" },
-        jwtSecret,
-        { expiresIn: "2h" }
-    );
+    const admin=await prisma.users.create({data:{email:`admin-${suffix}@example.test`,full_name:'Test Admin',password_hash:await bcrypt.hash('SecurePassword123!',4),role:'ADMIN',account_status:'ACTIVE'}});
+    createdUserIds.push(admin.id);
+    const adminToken=await login(admin.email,'SecurePassword123!');
 
     // 5. Instructor Registration, Activation & Login
     const timestamp = Date.now();
@@ -114,6 +144,7 @@ async function main() {
         const json = await res.json() as any;
         assert(res.status === 201, `Expected 201, got ${res.status}`);
         instructorUserId = json.user.id;
+        createdUserIds.push(instructorUserId);
     });
 
     await runTest("POST /api/auth/login (Pending Instructor rejected 403)", async () => {
@@ -170,6 +201,9 @@ async function main() {
                 hourly_rate: 1500,
                 trial_session_price: 500,
                 experience_years: 10,
+                timezone: "Europe/Paris",
+                session_duration_minutes: 60,
+                minimum_booking_notice: 0,
                 // Mass assignment attempt:
                 verified: true,
                 verification_level: "PREMIUM_VERIFIED",
@@ -187,9 +221,9 @@ async function main() {
             method: "PUT",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${instructorToken}` },
             body: JSON.stringify({
-                yoga_style_ids: [1, 2],
-                service_ids: [1, 2],
-                condition_ids: [{ id: 1, years_experience: 6 }],
+                yoga_style_ids: styles.map(s=>s.id),
+                service_ids: services.map(s=>s.id),
+                condition_ids: [{ id: conditions[0].id, years_experience: 6 }],
             }),
         });
         assert(res1.status === 200, "Specializations update failed");
@@ -197,7 +231,7 @@ async function main() {
         const res2 = await fetch(`${BASE_URL}/api/instructors/me/languages`, {
             method: "PUT",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${instructorToken}` },
-            body: JSON.stringify({ language_ids: [1, 2, 3] }),
+            body: JSON.stringify({ language_ids: languages.map(l=>l.id) }),
         });
         assert(res2.status === 200, "Languages update failed");
     });
@@ -227,6 +261,8 @@ async function main() {
                     { day_of_week: 3, start_time: "06:00", end_time: "12:00" },
                     { day_of_week: 4, start_time: "06:00", end_time: "12:00" },
                     { day_of_week: 5, start_time: "06:00", end_time: "12:00" },
+                    { day_of_week: 6, start_time: "06:00", end_time: "12:00" },
+                    { day_of_week: 0, start_time: "06:00", end_time: "12:00" },
                 ],
             }),
         });
@@ -264,17 +300,13 @@ async function main() {
         const json = await res.json() as any;
         assert(res.status === 201, `Expected 201, got ${res.status}`);
         clientUserId = json.user.id;
+        createdUserIds.push(clientUserId);
     });
 
     // Auto-activate client via admin or generate token
-    await runTest("Admin activates Client and Client logs in", async () => {
-        // Direct JWT for client
-        clientToken = jwt.sign(
-            { userId: clientUserId, role: "CLIENT" },
-            jwtSecret,
-            { expiresIn: "2h" }
-        );
-        assert(Boolean(clientToken), "Client token generated");
+    await runTest("Client registration is active and Client logs in", async () => {
+        clientToken = await login(clientEmail,password);
+        assert(Boolean(clientToken), "Client token issued by login");
     });
 
     await runTest("GET & PATCH /api/clients/me (Client Profile)", async () => {
@@ -386,11 +418,7 @@ async function main() {
 
     await runTest("POST /api/bookings (Double Booking Conflict: Rejects overlapping slot)", async () => {
         // Create second client
-        const client2Token = jwt.sign(
-            { userId: "00000000-0000-0000-0000-000000000002", role: "CLIENT" },
-            jwtSecret,
-            { expiresIn: "1h" }
-        );
+        const client2Token = await extraClient();
 
         // Attempt overlapping slot (09:30 - 10:30)
         const res = await fetch(`${BASE_URL}/api/bookings`, {
@@ -409,8 +437,8 @@ async function main() {
     });
 
     await runTest("POST /api/bookings (Simultaneous Concurrency: Exactly 1 of 2 parallel requests succeeds)", async () => {
-        const clientA = jwt.sign({ userId: "00000000-0000-0000-0000-000000000010", role: "CLIENT" }, jwtSecret, { expiresIn: "1h" });
-        const clientB = jwt.sign({ userId: "00000000-0000-0000-0000-000000000011", role: "CLIENT" }, jwtSecret, { expiresIn: "1h" });
+        const clientA = await extraClient();
+        const clientB = await extraClient();
 
         const concurrentDate = new Date();
         concurrentDate.setDate(concurrentDate.getDate() + 5);
@@ -439,6 +467,71 @@ async function main() {
 
         const statuses = [resA.status, resB.status].sort();
         assert(statuses[0] === 201 && statuses[1] === 409, `Expected [201, 409], got [${resA.status}, ${resB.status}]`);
+        const finalCount = await prisma.sessions.count({where:{instructor_id:instructorProfileId,session_date:new Date(concurrentDateStr)}});
+        console.log(`BOOKING_CONCURRENCY attempts=2 successes=${statuses.filter(s=>s===201).length} conflicts=${statuses.filter(s=>s===409).length} final_rows=${finalCount}`);
+        assert(finalCount===1,"Expected exactly one persisted concurrent booking");
+    });
+
+    const storageAttackerUser = await prisma.users.create({
+        data: { email: `storage-attacker-${suffix}@example.test`, full_name: "Storage Attacker", password_hash: await bcrypt.hash(password, 4), role: "INSTRUCTOR", account_status: "ACTIVE" },
+    });
+    createdUserIds.push(storageAttackerUser.id);
+    await prisma.instructors.create({ data: { user_id: storageAttackerUser.id, profile_status: "DRAFT" } });
+    const storageAttackerToken = await login(storageAttackerUser.email, password);
+    const onePixelPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+
+    await runTest("Certificate storage: authenticated upload, signed read, ownership denial, and cleanup", async () => {
+        const form = new FormData();
+        form.append("certificate_name", "Live Storage Certificate");
+        form.append("issuing_organization", "YogaSphere Test Authority");
+        form.append("certificate", new Blob([onePixelPng], { type: "image/png" }), "certificate.png");
+        const upload = await fetch(`${BASE_URL}/api/instructors/me/certificates`, { method: "POST", headers: { Authorization: `Bearer ${instructorToken}` }, body: form });
+        const uploaded = await upload.json() as any;
+        assert(upload.status === 201, `Certificate upload failed: ${upload.status} ${uploaded.message}`);
+        const raw = await prisma.instructor_certificates.findUnique({ where: { id: uploaded.data.id } });
+        assert(Boolean(raw?.certificate_url), "Certificate storage path was not persisted");
+        storageCleanup.push({ bucket: "certificates", path: raw!.certificate_url! });
+        const list = await fetch(`${BASE_URL}/api/instructors/me/certificates`, { headers: { Authorization: `Bearer ${instructorToken}` } });
+        const listed = await list.json() as any;
+        assert(list.status === 200 && listed.data.some((item: any) => item.id === uploaded.data.id && /^https:\/\//.test(item.certificate_url)), "Private certificate did not return a signed URL");
+        const denied = await fetch(`${BASE_URL}/api/instructors/me/certificates/${uploaded.data.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${storageAttackerToken}` } });
+        assert(denied.status === 404, `Cross-instructor certificate deletion returned ${denied.status}`);
+        const removed = await fetch(`${BASE_URL}/api/instructors/me/certificates/${uploaded.data.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${instructorToken}` } });
+        assert(removed.status === 200, `Owner certificate deletion failed: ${removed.status}`);
+    });
+
+    await runTest("Gallery storage: authenticated upload, public URL, ownership denial, and cleanup", async () => {
+        const form = new FormData();
+        form.append("caption", "Live storage test");
+        form.append("image", new Blob([onePixelPng], { type: "image/png" }), "gallery.png");
+        const upload = await fetch(`${BASE_URL}/api/instructors/me/gallery`, { method: "POST", headers: { Authorization: `Bearer ${instructorToken}` }, body: form });
+        const uploaded = await upload.json() as any;
+        assert(upload.status === 201, `Gallery upload failed: ${upload.status} ${uploaded.message}`);
+        const marker = "/gallery/";
+        const path = String(uploaded.data.image_url).split(marker)[1];
+        assert(/^https:\/\//.test(uploaded.data.image_url) && Boolean(path), "Gallery did not return a public URL");
+        storageCleanup.push({ bucket: "gallery", path });
+        const denied = await fetch(`${BASE_URL}/api/instructors/me/gallery/${uploaded.data.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${storageAttackerToken}` } });
+        assert(denied.status === 404, `Cross-instructor gallery deletion returned ${denied.status}`);
+        const removed = await fetch(`${BASE_URL}/api/instructors/me/gallery/${uploaded.data.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${instructorToken}` } });
+        assert(removed.status === 200, `Owner gallery deletion failed: ${removed.status}`);
+    });
+
+    await runTest("POST /api/bookings (Trial Concurrency: Exactly 1 trial per client/instructor)", async () => {
+        const trialClient = await extraClient();
+        const trialDate = new Date();
+        trialDate.setDate(trialDate.getDate() + 6);
+        const trialDateStr = trialDate.toISOString().slice(0, 10);
+        const payload = { instructor_id: instructorProfileId, session_date: trialDateStr, start_time: "10:00", end_time: "10:30", is_trial: true };
+        const [resA, resB] = await Promise.all([
+            fetch(`${BASE_URL}/api/bookings`, {method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${trialClient}`},body:JSON.stringify(payload)}),
+            fetch(`${BASE_URL}/api/bookings`, {method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${trialClient}`},body:JSON.stringify(payload)}),
+        ]);
+        const statuses = [resA.status, resB.status];
+        const finalCount = await prisma.instructor_trial_sessions.count({where:{instructor_id:instructorProfileId}});
+        console.log(`TRIAL_CONCURRENCY attempts=2 successes=${statuses.filter(s=>s===201).length} rejections=${statuses.filter(s=>s!==201).length} final_rows=${finalCount}`);
+        assert(statuses.filter(s=>s===201).length===1,`Expected one successful trial, got [${statuses.join(", ")}]`);
+        assert(finalCount===1,"Expected exactly one persisted trial for the contested client/instructor pair");
     });
 
     // 11. Booking Lifecycle & Actions
@@ -466,11 +559,7 @@ async function main() {
         assert(res1.status === 200, "Authorized client lookup failed");
 
         // Unauthorized random client lookup
-        const randomToken = jwt.sign(
-            { userId: "00000000-0000-0000-0000-000000000099", role: "CLIENT" },
-            jwtSecret,
-            { expiresIn: "1h" }
-        );
+        const randomToken = await extraClient();
         const res2 = await fetch(`${BASE_URL}/api/bookings/${bookingId}`, {
             headers: { Authorization: `Bearer ${randomToken}` },
         });
@@ -510,6 +599,10 @@ async function main() {
     });
 
     await runTest("PATCH /api/bookings/:id/complete (Mark session completed)", async () => {
+        const early=await fetch(`${BASE_URL}/api/bookings/${bookingId}/complete`,{method:'PATCH',headers:{Authorization:`Bearer ${instructorToken}`}});
+        assert(early.status===400,'Future completion must be rejected');
+        // Dedicated test fixture only: simulate a session whose scheduled time elapsed.
+        await prisma.sessions.update({where:{id:bookingId},data:{session_date:new Date('2020-01-06'),start_time:new Date('1970-01-01T10:00Z'),end_time:new Date('1970-01-01T11:00Z'),start_at:new Date('2020-01-06T09:00:00Z'),end_at:new Date('2020-01-06T10:00:00Z'),timezone:'Europe/Paris'}});
         const res = await fetch(`${BASE_URL}/api/bookings/${bookingId}/complete`, {
             method: "PATCH",
             headers: { Authorization: `Bearer ${instructorToken}` },
@@ -630,7 +723,9 @@ async function main() {
 
     // 15. Payment & Payout Foundation
     await runTest("POST & GET /api/payments (Payment intent & booking payment lookup)", async () => {
-        const intentRes = await fetch(`${BASE_URL}/api/payments/bookings/${bookingId}/intent`, {
+        const payable=await fetch(`${BASE_URL}/api/bookings`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${clientToken}`},body:JSON.stringify({instructor_id:instructorProfileId,session_date:bookingDateStr,start_time:'08:00',end_time:'09:00'})});
+        assert(payable.status===201,'Payable fixture booking failed');const payableId=(await payable.json() as any).data.id;
+        const intentRes = await fetch(`${BASE_URL}/api/payments/bookings/${payableId}/intent`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${clientToken}` },
             body: JSON.stringify({ payment_method: "UPI" }),
@@ -639,12 +734,12 @@ async function main() {
         assert(intentRes.status === 201, `Expected 201, got ${intentRes.status}`);
         assert(intentJson.data.amount === 1500, "Invoice amount mismatch");
 
-        const getRes = await fetch(`${BASE_URL}/api/payments/bookings/${bookingId}`, {
+        const getRes = await fetch(`${BASE_URL}/api/payments/bookings/${payableId}`, {
             headers: { Authorization: `Bearer ${clientToken}` },
         });
         const getJson = await getRes.json() as any;
         assert(getRes.status === 200, "Payment detail retrieval failed");
-        assert(getJson.data.booking_id === bookingId, "Booking ID mismatch");
+        assert(getJson.data.booking_id === payableId, "Booking ID mismatch");
 
         const payoutRes = await fetch(`${BASE_URL}/api/payments/instructor/payouts`, {
             headers: { Authorization: `Bearer ${instructorToken}` },
@@ -857,6 +952,7 @@ async function main() {
         assert(res.status === 201, `Expected 201, got ${res.status}`);
         assert(json.success === true, "Expected success: true");
         assert(!json.user.password && !json.user.password_hash, "Password hash must never be exposed");
+        createdUserIds.push(json.user.id);
     });
 
     await runTest("Login API: Successful authentication without complexity re-check on login", async () => {
@@ -889,6 +985,21 @@ async function main() {
 }
 
 main().catch((err) => {
-    console.error("Fatal test runner error:", err);
+    console.error("Fatal test runner error:", err.name);
     process.exitCode = 1;
+}).finally(async()=>{
+    if(server) await new Promise<void>(resolve=>server.close(()=>resolve()));
+    try {
+        for (const item of storageCleanup) await supabase.storage.from(item.bucket).remove([item.path]);
+        if (createdUserIds.length) await prisma.users.deleteMany({where:{id:{in:createdUserIds}}});
+        if (createdStyleIds.length) await prisma.yoga_styles.deleteMany({where:{id:{in:createdStyleIds}}});
+        if (createdServiceIds.length) await prisma.services.deleteMany({where:{id:{in:createdServiceIds}}});
+        if (createdConditionIds.length) await prisma.conditions.deleteMany({where:{id:{in:createdConditionIds}}});
+        if (createdLanguageIds.length) await prisma.languages.deleteMany({where:{id:{in:createdLanguageIds}}});
+    } catch {
+        console.error("Integration fixture cleanup failed");
+        process.exitCode = 1;
+    }
+    await prisma.$disconnect();
+    await pool.end();
 });

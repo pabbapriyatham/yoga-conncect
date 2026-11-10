@@ -1,5 +1,19 @@
 import type { PoolConfig } from "pg";
+import fs from "fs";
+import path from "path";
 
+function getCaConfig(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.DATABASE_SSL_CA) {
+    return env.DATABASE_SSL_CA.replace(/\\n/g, "\n");
+  }
+  const compiled = path.basename(path.resolve(__dirname, "../..")) === "dist";
+  const backendRoot = path.resolve(__dirname, compiled ? "../../.." : "../..");
+  const certPath = path.join(backendRoot, "certs", "supabase-root-ca.crt");
+  if (fs.existsSync(certPath)) {
+    return fs.readFileSync(certPath, "utf8");
+  }
+  return undefined;
+}
 export function databaseConfig(env: NodeJS.ProcessEnv): PoolConfig {
   let url: URL;
   try { url = new URL(env.DATABASE_URL || ""); } catch { throw new Error("DATABASE_URL must be a valid PostgreSQL connection URL"); }
@@ -15,11 +29,12 @@ export function databaseConfig(env: NodeJS.ProcessEnv): PoolConfig {
     throw new Error("Production database connections require verified TLS");
   }
   try {
+    const ca = getCaConfig(env);
     return {
       host: url.hostname, port: Number(url.port || 5432),
       user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
       database: decodeURIComponent(url.pathname.slice(1)),
-      ssl: mode === "disable" ? false : { rejectUnauthorized: mode !== "no-verify", ...(env.DATABASE_SSL_CA ? { ca: env.DATABASE_SSL_CA.replace(/\\n/g, "\n") } : {}) },
+      ssl: mode === "disable" ? false : { rejectUnauthorized: mode !== "no-verify", ...(ca ? { ca } : {}) },
       max: 5, idleTimeoutMillis: 5000, connectionTimeoutMillis: 10000,
     };
   } catch { throw new Error("DATABASE_URL contains invalid URL encoding"); }

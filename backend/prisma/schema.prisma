@@ -17,6 +17,15 @@ model availability {
   instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 }
 
+model instructor_blocked_dates {
+  instructor_id String      @db.Uuid
+  date          DateTime    @db.Date
+  reason        String?     @db.VarChar(250)
+  instructors   instructors @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([instructor_id, date])
+}
+
 model clients {
   id                        String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id                   String                      @unique @db.Uuid
@@ -229,6 +238,9 @@ model instructors {
   cancellation_policy                  String?
   max_group_size                       Int?                        @default(1)
   minimum_booking_notice               Int?                        @default(24)
+  session_duration_minutes             Int                         @default(60)
+  timezone                             String?                     @db.VarChar(100)
+  availability_timezone_confirmed      Boolean                     @default(false)
   address                              String?
   latitude                             Decimal?                    @db.Decimal(10, 8)
   longitude                            Decimal?                    @db.Decimal(11, 8)
@@ -243,6 +255,7 @@ model instructors {
   favorites                            favorites[]
   instructor_certificates              instructor_certificates[]
   instructor_conditions                instructor_conditions[]
+  instructor_blocked_dates             instructor_blocked_dates[]
   instructor_gallery                   instructor_gallery[]
   instructor_languages                 instructor_languages[]
   instructor_payouts                   instructor_payouts[]
@@ -382,8 +395,22 @@ model payments {
   gateway_transaction_id String?                  @db.VarChar(255)
   gateway_order_id       String?                  @db.VarChar(255)
   gateway_payment_id     String?                  @db.VarChar(255)
+  gateway_refund_id      String?                  @db.VarChar(255)
+  provider               String                   @default("RAZORPAY") @db.VarChar(30)
+  currency               String                   @default("INR") @db.VarChar(3)
+  amount_subunits        BigInt?
   invoice_number         String?                  @db.VarChar(100)
   payment_date           DateTime?                @db.Timestamp(6)
+  verified_at            DateTime?                @db.Timestamptz(6)
+  captured_at            DateTime?                @db.Timestamptz(6)
+  failed_at              DateTime?                @db.Timestamptz(6)
+  refunded_at            DateTime?                @db.Timestamptz(6)
+  failure_code           String?                  @db.VarChar(100)
+  failure_description    String?                  @db.VarChar(500)
+  order_creation_token   String?                  @db.Uuid
+  order_creation_started_at DateTime?             @db.Timestamptz(6)
+  refund_request_token   String?                  @db.Uuid
+  refund_requested_at    DateTime?                @db.Timestamptz(6)
   refund_amount          Decimal?                 @default(0) @db.Decimal(10, 2)
   refund_reason          String?
   created_at             DateTime?                @default(now()) @db.Timestamp(6)
@@ -392,6 +419,26 @@ model payments {
   clients                clients                  @relation(fields: [client_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   instructors            instructors              @relation(fields: [instructor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   sessions               sessions                 @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  payment_webhook_events payment_webhook_events[]
+
+  @@unique([gateway_order_id])
+  @@unique([gateway_payment_id])
+  @@unique([gateway_refund_id])
+  @@index([session_id, transaction_status])
+}
+
+model payment_webhook_events {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider          String    @default("RAZORPAY") @db.VarChar(30)
+  provider_event_id String    @unique @db.VarChar(255)
+  event_type        String    @db.VarChar(100)
+  payment_id        String?   @db.Uuid
+  payload_hash      String    @db.VarChar(64)
+  received_at       DateTime  @default(now()) @db.Timestamptz(6)
+  processed_at      DateTime? @db.Timestamptz(6)
+  payments          payments? @relation(fields: [payment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([payment_id])
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -447,6 +494,9 @@ model sessions {
   session_date              DateTime                    @db.Date
   start_time                DateTime                    @db.Time(6)
   end_time                  DateTime                    @db.Time(6)
+  start_at                  DateTime?                   @db.Timestamptz(6)
+  end_at                    DateTime?                   @db.Timestamptz(6)
+  timezone                  String?                     @db.VarChar(100)
   duration_minutes          Int?
   session_mode              session_mode_enum?
   meeting_link              String?
@@ -479,6 +529,7 @@ model sessions {
   @@index([client_id], map: "idx_sessions_client")
   @@index([session_date], map: "idx_sessions_date")
   @@index([instructor_id], map: "idx_sessions_instructor")
+  @@index([instructor_id, start_at, end_at], map: "idx_sessions_instants")
   @@index([payment_status], map: "idx_sessions_payment")
   @@index([session_status], map: "idx_sessions_status")
 }
@@ -627,8 +678,10 @@ enum session_status_enum {
 
 enum transaction_status_enum {
   PENDING
+  AUTHORIZED
   SUCCESS
   FAILED
+  REFUND_PENDING
   REFUNDED
   PARTIALLY_REFUNDED
 }

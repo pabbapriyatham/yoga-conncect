@@ -4,6 +4,7 @@ import { AuthenticatedRequest } from "../middleware/auth.middleware";
 import { supabase } from "../lib/supabase";
 import crypto from "crypto";
 import { calculateAndSaveProfileCompletion } from "../utils/profileCompletion";
+import { localDateStorageValue, SchedulingInputError, validateTimeZone } from "../utils/timezone";
 
 // Helper to get or verify current instructor
 async function getInstructorForUser(userId: string) {
@@ -102,24 +103,24 @@ export async function updateMyInstructorProfile(
         if (typeof body.bio === "string") updateData.bio = body.bio.trim();
 
         if (body.experience_years !== undefined) {
-            const exp = Number(body.experience_years);
-            if (isNaN(exp) || exp < 0) {
+            const exp = body.experience_years;
+            if (typeof exp !== "number" || !Number.isFinite(exp) || exp < 0) {
                 return res.status(400).json({ success: false, message: "experience_years must be a non-negative number" });
             }
             updateData.experience_years = Math.floor(exp);
         }
 
         if (body.years_teaching !== undefined) {
-            const yt = Number(body.years_teaching);
-            if (isNaN(yt) || yt < 0) {
+            const yt = body.years_teaching;
+            if (typeof yt !== "number" || !Number.isFinite(yt) || yt < 0) {
                 return res.status(400).json({ success: false, message: "years_teaching must be a non-negative number" });
             }
             updateData.years_teaching = Math.floor(yt);
         }
 
         if (body.years_practicing !== undefined) {
-            const yp = Number(body.years_practicing);
-            if (isNaN(yp) || yp < 0) {
+            const yp = body.years_practicing;
+            if (typeof yp !== "number" || !Number.isFinite(yp) || yp < 0) {
                 return res.status(400).json({ success: false, message: "years_practicing must be a non-negative number" });
             }
             updateData.years_practicing = Math.floor(yp);
@@ -127,46 +128,54 @@ export async function updateMyInstructorProfile(
 
         // Pricing validations (must be >= 0)
         if (body.hourly_rate !== undefined) {
-            const rate = Number(body.hourly_rate);
-            if (isNaN(rate) || rate < 0) {
+            const rate = body.hourly_rate;
+            if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
                 return res.status(400).json({ success: false, message: "hourly_rate must be a non-negative number" });
             }
             updateData.hourly_rate = rate;
         }
 
         if (body.trial_session_price !== undefined) {
-            const rate = Number(body.trial_session_price);
-            if (isNaN(rate) || rate < 0) {
+            const rate = body.trial_session_price;
+            if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
                 return res.status(400).json({ success: false, message: "trial_session_price must be a non-negative number" });
             }
             updateData.trial_session_price = rate;
         }
 
         if (body.group_session_price !== undefined) {
-            const rate = Number(body.group_session_price);
-            if (isNaN(rate) || rate < 0) {
+            const rate = body.group_session_price;
+            if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
                 return res.status(400).json({ success: false, message: "group_session_price must be a non-negative number" });
             }
             updateData.group_session_price = rate;
         }
 
         if (body.corporate_session_price !== undefined) {
-            const rate = Number(body.corporate_session_price);
-            if (isNaN(rate) || rate < 0) {
+            const rate = body.corporate_session_price;
+            if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) {
                 return res.status(400).json({ success: false, message: "corporate_session_price must be a non-negative number" });
             }
             updateData.corporate_session_price = rate;
         }
 
-        if (typeof body.currency === "string") updateData.currency = body.currency.trim().toUpperCase();
+        if (body.currency !== undefined) {
+            if (typeof body.currency !== "string" || !/^[A-Za-z]{3}$/.test(body.currency.trim())) {
+                return res.status(400).json({ success: false, message: "currency must be a three-letter code" });
+            }
+            updateData.currency = body.currency.trim().toUpperCase();
+        }
 
         if (body.offers_free_trial !== undefined) {
-            updateData.offers_free_trial = Boolean(body.offers_free_trial);
+            if (typeof body.offers_free_trial !== "boolean") {
+                return res.status(400).json({ success: false, message: "offers_free_trial must be a boolean" });
+            }
+            updateData.offers_free_trial = body.offers_free_trial;
         }
 
         if (body.trial_duration_minutes !== undefined) {
-            const dur = Number(body.trial_duration_minutes);
-            if (isNaN(dur) || dur <= 0) {
+            const dur = body.trial_duration_minutes;
+            if (typeof dur !== "number" || !Number.isFinite(dur) || dur <= 0) {
                 return res.status(400).json({ success: false, message: "trial_duration_minutes must be greater than 0" });
             }
             updateData.trial_duration_minutes = Math.floor(dur);
@@ -178,12 +187,18 @@ export async function updateMyInstructorProfile(
         if (typeof body.address === "string") updateData.address = body.address.trim();
 
         if (body.latitude !== undefined && body.latitude !== null) {
-            const lat = Number(body.latitude);
-            if (!isNaN(lat)) updateData.latitude = lat;
+            const lat = body.latitude;
+            if (typeof lat !== "number" || !Number.isFinite(lat) || lat < -90 || lat > 90) {
+                return res.status(400).json({ success: false, message: "latitude must be a number between -90 and 90" });
+            }
+            updateData.latitude = lat;
         }
         if (body.longitude !== undefined && body.longitude !== null) {
-            const lng = Number(body.longitude);
-            if (!isNaN(lng)) updateData.longitude = lng;
+            const lng = body.longitude;
+            if (typeof lng !== "number" || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+                return res.status(400).json({ success: false, message: "longitude must be a number between -180 and 180" });
+            }
+            updateData.longitude = lng;
         }
 
         if (typeof body.teaching_mode === "string") {
@@ -195,7 +210,12 @@ export async function updateMyInstructorProfile(
         }
 
         if (typeof body.response_time === "string") updateData.response_time = body.response_time.trim();
-        if (body.accepting_new_clients !== undefined) updateData.accepting_new_clients = Boolean(body.accepting_new_clients);
+        if (body.accepting_new_clients !== undefined) {
+            if (typeof body.accepting_new_clients !== "boolean") {
+                return res.status(400).json({ success: false, message: "accepting_new_clients must be a boolean" });
+            }
+            updateData.accepting_new_clients = body.accepting_new_clients;
+        }
         if (typeof body.qualification === "string") updateData.qualification = body.qualification.trim();
         if (typeof body.certification_body === "string") updateData.certification_body = body.certification_body.trim();
 
@@ -218,31 +238,42 @@ export async function updateMyInstructorProfile(
         if (typeof body.cancellation_policy === "string") updateData.cancellation_policy = body.cancellation_policy.trim();
 
         if (body.max_group_size !== undefined) {
-            const mgs = Number(body.max_group_size);
-            if (isNaN(mgs) || mgs < 1) {
+            const mgs = body.max_group_size;
+            if (typeof mgs !== "number" || !Number.isFinite(mgs) || mgs < 1) {
                 return res.status(400).json({ success: false, message: "max_group_size must be at least 1" });
             }
             updateData.max_group_size = Math.floor(mgs);
         }
 
         if (body.minimum_booking_notice !== undefined) {
-            const mbn = Number(body.minimum_booking_notice);
-            if (isNaN(mbn) || mbn < 0) {
+            const mbn = body.minimum_booking_notice;
+            if (typeof mbn !== "number" || !Number.isFinite(mbn) || mbn < 0) {
                 return res.status(400).json({ success: false, message: "minimum_booking_notice must be a non-negative number" });
             }
             updateData.minimum_booking_notice = Math.floor(mbn);
         }
 
-        if (typeof body.profile_banner === "string") updateData.profile_banner = body.profile_banner.trim();
-
-        // Profile status: only allow instructor to toggle between DRAFT and PUBLISHED
-        if (typeof body.profile_status === "string") {
-            const status = body.profile_status.trim().toUpperCase();
-            if (!["DRAFT", "PUBLISHED"].includes(status)) {
-                return res.status(400).json({ success: false, message: "profile_status must be DRAFT or PUBLISHED" });
+        if (body.session_duration_minutes !== undefined) {
+            const duration = body.session_duration_minutes;
+            if (typeof duration !== "number" || !Number.isInteger(duration) || duration < 15 || duration > 480) {
+                return res.status(400).json({ success: false, message: "session_duration_minutes must be a whole number between 15 and 480" });
             }
-            updateData.profile_status = status;
+            updateData.session_duration_minutes = duration;
         }
+
+        if (body.timezone !== undefined) {
+            try {
+                updateData.timezone = validateTimeZone(body.timezone);
+                updateData.availability_timezone_confirmed = true;
+            } catch (error) {
+                if (error instanceof SchedulingInputError) {
+                    return res.status(400).json({ success: false, message: error.message });
+                }
+                throw error;
+            }
+        }
+
+        if (typeof body.profile_banner === "string") updateData.profile_banner = body.profile_banner.trim();
 
         updateData.updated_at = new Date();
 
@@ -302,7 +333,7 @@ export async function updateMySpecializations(
             yoga_style_ids = [],
             service_ids = [],
             condition_ids = [],
-        } = req.body;
+        } = req.body || {};
 
         if (
             !Array.isArray(yoga_style_ids) ||
@@ -315,15 +346,21 @@ export async function updateMySpecializations(
             });
         }
 
+        if (!yoga_style_ids.every((id: unknown) => typeof id === "number" && Number.isInteger(id) && id > 0) ||
+            !service_ids.every((id: unknown) => typeof id === "number" && Number.isInteger(id) && id > 0) ||
+            !condition_ids.every((condition: any) => condition && typeof condition === "object" &&
+                typeof condition.id === "number" && Number.isInteger(condition.id) && condition.id > 0 &&
+                (condition.years_experience == null || (typeof condition.years_experience === "number" && Number.isInteger(condition.years_experience) && condition.years_experience >= 0)))) {
+            return res.status(400).json({ success: false, message: "Specialization IDs and experience values must be positive integers" });
+        }
+
         // Validate IDs exist in master tables
-        const cleanStyleIds = [...new Set(yoga_style_ids.map(Number).filter(Number.isInteger))];
-        const cleanServiceIds = [...new Set(service_ids.map(Number).filter(Number.isInteger))];
-        const cleanConditions = condition_ids
-            .filter((c: any) => c && Number.isInteger(Number(c.id)))
-            .map((c: any) => ({
-                id: Number(c.id),
-                years_experience: c.years_experience !== undefined ? Number(c.years_experience) : null,
-            }));
+        const cleanStyleIds = [...new Set<number>(yoga_style_ids)];
+        const cleanServiceIds = [...new Set<number>(service_ids)];
+        const cleanConditions = condition_ids.map((condition: any) => ({
+            id: condition.id,
+            years_experience: condition.years_experience ?? null,
+        }));
 
         if (cleanStyleIds.length > 0) {
             const count = await prisma.yoga_styles.count({
@@ -538,7 +575,7 @@ export const updateMyLanguages = async (
         }
 
         // Support both language_ids and languageIds
-        const rawIds = req.body.language_ids || req.body.languageIds;
+        const rawIds = req.body?.language_ids ?? req.body?.languageIds;
 
         if (!Array.isArray(rawIds)) {
             return res.status(400).json({
@@ -547,13 +584,11 @@ export const updateMyLanguages = async (
             });
         }
 
-        const uniqueLanguageIds = [
-            ...new Set(
-                rawIds
-                    .map(Number)
-                    .filter((id) => Number.isInteger(id))
-            ),
-        ];
+        if (!rawIds.every((id: unknown) => typeof id === "number" && Number.isInteger(id) && id > 0)) {
+            return res.status(400).json({ success: false, message: "language_ids must contain only positive integers" });
+        }
+
+        const uniqueLanguageIds = [...new Set<number>(rawIds)];
 
         if (uniqueLanguageIds.length > 0) {
             const existingLanguages = await prisma.languages.findMany({
@@ -690,20 +725,24 @@ export async function createMyCertificate(
             certificate_number,
             issue_date,
             expiry_date,
-        } = req.body;
+        } = req.body || {};
 
-        if (!certificate_name || !certificate_name.trim()) {
+        if (typeof certificate_name !== "string" || !certificate_name.trim() || certificate_name.trim().length > 255) {
             return res.status(400).json({
                 success: false,
-                message: "Certificate name is required",
+                message: "Certificate name must be a non-empty string of at most 255 characters",
             });
         }
 
-        if (!issuing_organization || !issuing_organization.trim()) {
+        if (typeof issuing_organization !== "string" || !issuing_organization.trim() || issuing_organization.trim().length > 255) {
             return res.status(400).json({
                 success: false,
-                message: "Issuing organization is required",
+                message: "Issuing organization must be a non-empty string of at most 255 characters",
             });
+        }
+
+        if (certificate_number != null && (typeof certificate_number !== "string" || certificate_number.trim().length > 100)) {
+            return res.status(400).json({ success: false, message: "Certificate number must be a string of at most 100 characters" });
         }
 
         if (!req.file) {
@@ -725,26 +764,40 @@ export async function createMyCertificate(
         let parsedIssueDate: Date | null = null;
         let parsedExpiryDate: Date | null = null;
 
-        if (issue_date) {
-            const dateObj = new Date(issue_date);
-            if (isNaN(dateObj.getTime())) {
+        if (issue_date != null && issue_date !== "") {
+            if (typeof issue_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(issue_date)) {
                 return res.status(400).json({
                     success: false,
-                    message: "Invalid issue date format",
+                    message: "Issue date must use YYYY-MM-DD format",
                 });
+            }
+            const dateObj = new Date(`${issue_date}T00:00:00.000Z`);
+            if (Number.isNaN(dateObj.getTime()) || dateObj.toISOString().slice(0, 10) !== issue_date) {
+                return res.status(400).json({ success: false, message: "Issue date must be a valid calendar date" });
             }
             parsedIssueDate = dateObj;
         }
 
-        if (expiry_date) {
-            const dateObj = new Date(expiry_date);
-            if (isNaN(dateObj.getTime())) {
+        if (expiry_date != null && expiry_date !== "") {
+            if (typeof expiry_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(expiry_date)) {
                 return res.status(400).json({
                     success: false,
-                    message: "Invalid expiry date format",
+                    message: "Expiry date must use YYYY-MM-DD format",
                 });
             }
+            const dateObj = new Date(`${expiry_date}T00:00:00.000Z`);
+            if (Number.isNaN(dateObj.getTime()) || dateObj.toISOString().slice(0, 10) !== expiry_date) {
+                return res.status(400).json({ success: false, message: "Expiry date must be a valid calendar date" });
+            }
             parsedExpiryDate = dateObj;
+        }
+
+        if (parsedIssueDate && parsedExpiryDate && parsedExpiryDate < parsedIssueDate) {
+            return res.status(400).json({ success: false, message: "Expiry date cannot be before issue date" });
+        }
+
+        if (req.file.originalname.length > 255) {
+            return res.status(400).json({ success: false, message: "Certificate filename is too long" });
         }
 
         // Generate safe storage filename
@@ -982,13 +1035,23 @@ export async function createMyGalleryImage(
             });
         }
 
-        const caption = req.body.caption ? String(req.body.caption).trim() : null;
+        if (req.body?.caption != null && typeof req.body.caption !== "string") {
+            return res.status(400).json({ success: false, message: "Caption must be a string" });
+        }
+        const caption = req.body?.caption ? req.body.caption.trim() : null;
+        if (caption && caption.length > 255) {
+            return res.status(400).json({ success: false, message: "Caption cannot exceed 255 characters" });
+        }
 
         // Generate safe storage filename
-        const originalName = req.file.originalname;
-        const extension = originalName.includes(".")
-            ? originalName.split(".").pop()
-            : "jpg";
+        const extensionByMime: Record<string, string> = {
+            "image/jpeg": "jpg",
+            "image/jpg": "jpg",
+            "image/png": "png",
+            "image/webp": "webp",
+        };
+        const extension = extensionByMime[req.file.mimetype];
+        if (!extension) return res.status(400).json({ success: false, message: "Unsupported gallery image type" });
 
         const uuid = crypto.randomUUID();
         const storagePath = `instructors/${instructor.id}/${uuid}.${extension}`;
@@ -1209,6 +1272,13 @@ export async function updateMyAvailability(
             });
         }
 
+        if (!instructor.timezone || !instructor.availability_timezone_confirmed) {
+            return res.status(400).json({
+                success: false,
+                message: "Set and confirm your IANA timezone before publishing availability",
+            });
+        }
+
         const slots = Array.isArray(req.body) ? req.body : req.body.slots;
 
         if (!Array.isArray(slots)) {
@@ -1229,10 +1299,10 @@ export async function updateMyAvailability(
 
         for (let i = 0; i < slots.length; i++) {
             const slot = slots[i];
-            const day = Number(slot.day_of_week);
+            const day = slot.day_of_week;
 
             // Support day 0-6 (0=Sunday ... 6=Saturday) or 1-7 (1=Monday ... 7=Sunday)
-            if (!Number.isInteger(day) || day < 0 || day > 7) {
+            if (typeof day !== "number" || !Number.isInteger(day) || day < 0 || day > 7) {
                 return res.status(400).json({
                     success: false,
                     message: `Invalid day_of_week at index ${i}. Must be between 0 (Sunday) and 6 (Saturday), or 1 to 7`,
@@ -1276,7 +1346,13 @@ export async function updateMyAvailability(
                 });
             }
 
-            const isAvailable = slot.is_available !== undefined ? Boolean(slot.is_available) : true;
+            if (slot.is_available !== undefined && typeof slot.is_available !== "boolean") {
+                return res.status(400).json({
+                    success: false,
+                    message: `is_available must be a boolean at index ${i}`,
+                });
+            }
+            const isAvailable = slot.is_available ?? true;
 
             validatedSlots.push({
                 day_of_week: normalizedDay,
@@ -1349,5 +1425,77 @@ export async function updateMyAvailability(
             success: false,
             message: "Failed to update availability",
         });
+    }
+}
+
+export async function getMyBlockedDates(req: AuthenticatedRequest, res: Response) {
+    try {
+        if (!req.user) return res.status(401).json({ success: false, message: "Authentication required" });
+        const instructor = await getInstructorForUser(req.user.userId);
+        if (!instructor) return res.status(404).json({ success: false, message: "Instructor profile not found" });
+        const dates = await prisma.instructor_blocked_dates.findMany({
+            where: { instructor_id: instructor.id },
+            orderBy: { date: "asc" },
+        });
+        return res.json({
+            success: true,
+            data: dates.map((item) => ({ date: item.date.toISOString().slice(0, 10), reason: item.reason })),
+        });
+    } catch (error) {
+        console.error("Get blocked dates error:", error);
+        return res.status(500).json({ success: false, message: "Failed to fetch blocked dates" });
+    }
+}
+
+export async function upsertMyBlockedDate(req: AuthenticatedRequest, res: Response) {
+    try {
+        if (!req.user) return res.status(401).json({ success: false, message: "Authentication required" });
+        const instructor = await getInstructorForUser(req.user.userId);
+        if (!instructor) return res.status(404).json({ success: false, message: "Instructor profile not found" });
+        if (!instructor.timezone || !instructor.availability_timezone_confirmed) {
+            return res.status(400).json({ success: false, message: "Set and confirm your IANA timezone before blocking dates" });
+        }
+        const date = localDateStorageValue(req.body?.date);
+        const reason = req.body?.reason;
+        if (reason !== undefined && (typeof reason !== "string" || reason.length > 250)) {
+            return res.status(400).json({ success: false, message: "reason must be a string of at most 250 characters" });
+        }
+        const blocked = await prisma.$transaction(async (tx) => {
+            const lockKey = `inst_sched_${instructor.id}_${date.toISOString().slice(0, 10)}`;
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+            return tx.instructor_blocked_dates.upsert({
+                where: { instructor_id_date: { instructor_id: instructor.id, date } },
+                update: { reason: reason?.trim() || null },
+                create: { instructor_id: instructor.id, date, reason: reason?.trim() || null },
+            });
+        });
+        return res.status(201).json({
+            success: true,
+            data: { date: blocked.date.toISOString().slice(0, 10), reason: blocked.reason },
+        });
+    } catch (error) {
+        if (error instanceof SchedulingInputError) return res.status(400).json({ success: false, message: error.message });
+        console.error("Upsert blocked date error:", error);
+        return res.status(500).json({ success: false, message: "Failed to save blocked date" });
+    }
+}
+
+export async function deleteMyBlockedDate(req: AuthenticatedRequest, res: Response) {
+    try {
+        if (!req.user) return res.status(401).json({ success: false, message: "Authentication required" });
+        const instructor = await getInstructorForUser(req.user.userId);
+        if (!instructor) return res.status(404).json({ success: false, message: "Instructor profile not found" });
+        const date = localDateStorageValue(req.params.date);
+        const deleted = await prisma.$transaction(async (tx) => {
+            const lockKey = `inst_sched_${instructor.id}_${date.toISOString().slice(0, 10)}`;
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+            return tx.instructor_blocked_dates.deleteMany({ where: { instructor_id: instructor.id, date } });
+        });
+        if (!deleted.count) return res.status(404).json({ success: false, message: "Blocked date not found" });
+        return res.json({ success: true, message: "Blocked date removed" });
+    } catch (error) {
+        if (error instanceof SchedulingInputError) return res.status(400).json({ success: false, message: error.message });
+        console.error("Delete blocked date error:", error);
+        return res.status(500).json({ success: false, message: "Failed to remove blocked date" });
     }
 }

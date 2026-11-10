@@ -83,8 +83,12 @@ export async function getInstructorReviews(req: Request, res: Response) {
                     },
                 },
             }),
-            prisma.instructors.findUnique({
-                where: { id: instructorId },
+            prisma.instructors.findFirst({
+                where: {
+                    id: instructorId,
+                    profile_status: "PUBLISHED",
+                    users_instructors_user_idTousers: { account_status: "ACTIVE" },
+                },
                 select: {
                     average_rating: true,
                     total_reviews: true,
@@ -167,7 +171,7 @@ export async function createReview(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
         const instructorId = String(req.params.instructorId || req.params.id);
-        const { session_id, rating, review_title, review, would_recommend, anonymous } = req.body;
+        const { session_id, rating, review_title, review, would_recommend, anonymous } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -183,8 +187,12 @@ export async function createReview(req: Request, res: Response) {
             });
         }
 
-        const ratingNum = Number(rating);
-        if (!Number.isInteger(ratingNum) || typeof rating === "boolean" || ratingNum < 1 || ratingNum > 5) {
+        if (typeof session_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(session_id)) {
+            return res.status(400).json({ success: false, message: "Invalid session ID" });
+        }
+
+        const ratingNum = rating;
+        if (typeof ratingNum !== "number" || !Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) {
             return res.status(400).json({
                 success: false,
                 message: "Rating must be an integer between 1 and 5",
@@ -196,6 +204,13 @@ export async function createReview(req: Request, res: Response) {
                 success: false,
                 message: "Review text cannot exceed 2000 characters",
             });
+        }
+
+        if (would_recommend !== undefined && typeof would_recommend !== "boolean") {
+            return res.status(400).json({ success: false, message: "would_recommend must be a boolean" });
+        }
+        if (anonymous !== undefined && typeof anonymous !== "boolean") {
+            return res.status(400).json({ success: false, message: "anonymous must be a boolean" });
         }
 
         // 1. Get client record
@@ -249,6 +264,18 @@ export async function createReview(req: Request, res: Response) {
             });
         }
 
+        const sessionEnd = session.end_at ? new Date(session.end_at) : new Date(session.session_date);
+        if (!session.end_at) {
+            const endTimeParts = session.end_time.toISOString().match(/(\d{2}):(\d{2}):(\d{2})/);
+            if (endTimeParts) sessionEnd.setUTCHours(Number(endTimeParts[1]), Number(endTimeParts[2]), Number(endTimeParts[3]));
+        }
+        if (sessionEnd > new Date()) {
+            return res.status(400).json({
+                success: false,
+                message: "You cannot review a session before it has ended",
+            });
+        }
+
         // 3. Check for existing review
         const existingReview = await prisma.reviews.findUnique({
             where: { session_id: String(session_id) },
@@ -271,8 +298,8 @@ export async function createReview(req: Request, res: Response) {
                     rating: ratingNum,
                     review_title: review_title ? String(review_title).slice(0, 255) : null,
                     review: review ? String(review) : null,
-                    would_recommend: would_recommend !== undefined ? Boolean(would_recommend) : true,
-                    anonymous: anonymous !== undefined ? Boolean(anonymous) : false,
+                    would_recommend: would_recommend ?? true,
+                    anonymous: anonymous ?? false,
                     review_status: "VISIBLE",
                 },
             });
@@ -300,6 +327,10 @@ export async function createReview(req: Request, res: Response) {
             instructor_stats: result.updatedStats,
         });
     } catch (error: any) {
+        if (error.code === "P2002") {
+            return res.status(409).json({ success: false, message: "This session has already been reviewed" });
+        }
+
         console.error("Create review error:", error);
         return res.status(500).json({
             success: false,
@@ -316,7 +347,7 @@ export async function updateReview(req: Request, res: Response) {
     try {
         const userId = req.user?.userId;
         const reviewId = String(req.params.reviewId || req.params.id);
-        const { rating, review_title, review, would_recommend, anonymous } = req.body;
+        const { rating, review_title, review, would_recommend, anonymous } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -351,8 +382,8 @@ export async function updateReview(req: Request, res: Response) {
         const updateData: any = { updated_at: new Date() };
 
         if (rating !== undefined) {
-            const ratingNum = Number(rating);
-            if (!Number.isInteger(ratingNum) || typeof rating === "boolean" || ratingNum < 1 || ratingNum > 5) {
+            const ratingNum = rating;
+            if (typeof ratingNum !== "number" || !Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) {
                 return res.status(400).json({
                     success: false,
                     message: "Rating must be an integer between 1 and 5",
@@ -376,11 +407,17 @@ export async function updateReview(req: Request, res: Response) {
         }
 
         if (would_recommend !== undefined) {
-            updateData.would_recommend = Boolean(would_recommend);
+            if (typeof would_recommend !== "boolean") {
+                return res.status(400).json({ success: false, message: "would_recommend must be a boolean" });
+            }
+            updateData.would_recommend = would_recommend;
         }
 
         if (anonymous !== undefined) {
-            updateData.anonymous = Boolean(anonymous);
+            if (typeof anonymous !== "boolean") {
+                return res.status(400).json({ success: false, message: "anonymous must be a boolean" });
+            }
+            updateData.anonymous = anonymous;
         }
 
         const result = await prisma.$transaction(async (tx) => {

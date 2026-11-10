@@ -1,6 +1,15 @@
 import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
-import { parseClock, validateBookingWindow, BookingInputError, slotContains } from "../utils/bookingValidation";
+import { parseBookingDate, parseClock, BookingInputError, slotContains } from "../utils/bookingValidation";
+import {
+    addMinutes,
+    DstDisambiguation,
+    formatInstantInTimeZone,
+    localDateStorageValue,
+    localDateTimeToUtc,
+    SchedulingInputError,
+    validateTimeZone,
+} from "../utils/timezone";
 
 // Safe projection for Booking / Session records
 const bookingInclude = {
@@ -52,6 +61,57 @@ const bookingInclude = {
  */
 const parseTimeString = parseClock;
 
+function assertMinimumNotice(startAt: Date, minimumNoticeHours: number | null | undefined, now = new Date()) {
+    const hours = minimumNoticeHours ?? 0;
+    if (startAt.getTime() <= now.getTime()) throw new SchedulingInputError("Booking start time must be in the future");
+    if (hours > 0 && startAt.getTime() < now.getTime() + hours * 3_600_000) {
+        throw new SchedulingInputError(`Bookings require at least ${hours} hours advance notice`);
+    }
+}
+
+function resolveBookingWindow(args: {
+    date: unknown;
+    startTime: unknown;
+    requestedEndTime?: unknown;
+    timezone: string;
+    durationMinutes: number;
+    disambiguation?: unknown;
+}) {
+    const start = localDateTimeToUtc(args.date, args.startTime, args.timezone, args.disambiguation);
+    const endAt = addMinutes(start.instant, args.durationMinutes);
+    const endLocal = formatInstantInTimeZone(endAt, args.timezone);
+    if (endLocal.date !== start.localDate) {
+        throw new SchedulingInputError("Bookings that cross midnight are not supported");
+    }
+    if (args.requestedEndTime !== undefined) {
+        const requested = parseClock(args.requestedEndTime).toISOString().slice(11, 16);
+        if (requested !== endLocal.time) {
+            throw new SchedulingInputError(`end_time must match the authoritative ${args.durationMinutes}-minute duration`);
+        }
+    }
+    return {
+        startAt: start.instant,
+        endAt,
+        timezone: start.timeZone,
+        localDate: start.localDate,
+        date: parseBookingDate(start.localDate),
+        start: parseClock(start.localTime),
+        end: parseClock(endLocal.time),
+        duration: args.durationMinutes,
+    };
+}
+
+function legacySessionOverlaps(
+    session: { start_at?: Date | null; end_at?: Date | null; start_time: Date; end_time: Date },
+    startAt: Date,
+    endAt: Date,
+    localStart: Date,
+    localEnd: Date,
+) {
+    if (session.start_at && session.end_at) return session.start_at < endAt && session.end_at > startAt;
+    return parseTimeString(session.start_time) < localEnd && parseTimeString(session.end_time) > localStart;
+}
+
 /**
  * POST /api/bookings
  * Creates a new booking with authoritative server-side price calculation and double-booking conflict prevention
@@ -69,6 +129,9 @@ export async function createBooking(req: Request, res: Response) {
             notes,
             is_trial,
             location,
+            timezone,
+            disambiguation,
+            duration_minutes,
         } = req.body || {};
 
         if (!userId) {
@@ -78,17 +141,23 @@ export async function createBooking(req: Request, res: Response) {
             });
         }
 
-        if (!instructor_id || !session_date || !start_time || !end_time) {
+        if (!instructor_id || !session_date || !start_time) {
             return res.status(400).json({
                 success: false,
-                message: "instructor_id, session_date, start_time, and end_time are required",
+                message: "instructor_id, session_date, and start_time are required",
             });
         }
 
-        const window = validateBookingWindow(session_date, start_time, end_time);
+        parseBookingDate(session_date);
+        parseClock(start_time);
+        if (end_time !== undefined) parseClock(end_time);
         if (is_trial !== undefined && typeof is_trial !== "boolean") throw new BookingInputError("is_trial must be a boolean");
         if (session_mode !== undefined && !["ONLINE", "OFFLINE", "HYBRID"].includes(session_mode)) throw new BookingInputError("Invalid session_mode");
-        if (typeof instructor_id !== "string" || !/^[0-9a-f-]{36}$/i.test(instructor_id)) throw new BookingInputError("Invalid instructor_id");
+        if (typeof instructor_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(instructor_id)) throw new BookingInputError("Invalid instructor_id");
+        if (service_id !== undefined && service_id !== null && (typeof service_id !== "number" || !Number.isInteger(service_id) || service_id <= 0)) throw new BookingInputError("Invalid service_id");
+        if (notes !== undefined && (typeof notes !== "string" || notes.length > 500)) throw new BookingInputError("notes must be a string of at most 500 characters");
+        if (location !== undefined && typeof location !== "string") throw new BookingInputError("location must be a string");
+        if (duration_minutes !== undefined && (typeof duration_minutes !== "number" || !Number.isInteger(duration_minutes))) throw new BookingInputError("duration_minutes must be a whole number");
 
         // 1. Get or create client profile
         let client = await prisma.clients.findUnique({
@@ -131,20 +200,33 @@ export async function createBooking(req: Request, res: Response) {
             });
         }
 
+        if (instructor.profile_status !== "PUBLISHED") throw new BookingInputError("Instructor profile is not published");
+        if (!instructor.timezone || !instructor.availability_timezone_confirmed) throw new BookingInputError("Instructor must confirm an IANA timezone before accepting bookings");
+        if (timezone !== undefined) {
+            const requestedTimezone = validateTimeZone(timezone);
+            if (requestedTimezone !== instructor.timezone) throw new BookingInputError("timezone must match the instructor's timezone");
+        }
+        const durationMinutes = is_trial ? (instructor.trial_duration_minutes ?? 30) : instructor.session_duration_minutes;
+        if (duration_minutes !== undefined && duration_minutes !== durationMinutes) throw new BookingInputError("duration_minutes cannot override the instructor's authoritative duration");
+        const window = resolveBookingWindow({
+            date: session_date,
+            startTime: start_time,
+            requestedEndTime: end_time,
+            timezone: instructor.timezone,
+            durationMinutes,
+            disambiguation,
+        });
         const parsedDate = window.date;
         const parsedStartTime = window.start;
         const parsedEndTime = window.end;
-        const durationMinutes = window.duration;
-        if (instructor.profile_status !== "PUBLISHED") throw new BookingInputError("Instructor profile is not published");
+        assertMinimumNotice(window.startAt, instructor.minimum_booking_notice);
         if (!slotContains(instructor.availability, parsedDate, parsedStartTime, parsedEndTime)) throw new BookingInputError("Selected time is outside the instructor's published availability");
-        if (is_trial && durationMinutes !== (instructor.trial_duration_minutes ?? 30)) throw new BookingInputError("Trial duration must match the instructor's trial duration");
 
         // 4. Validate Service if provided
         let serviceIdNum: number | null = null;
         let serviceName = "1-on-1 Yoga Session";
         if (service_id !== undefined && service_id !== null) {
-            serviceIdNum = Number(service_id);
-            if (!Number.isInteger(serviceIdNum) || serviceIdNum <= 0) throw new BookingInputError("Invalid service_id");
+            serviceIdNum = service_id;
             const matchedService = instructor.instructor_services.find((s) => s.service_id === serviceIdNum);
             if (!matchedService) throw new BookingInputError("Instructor does not offer this service");
             if (matchedService) {
@@ -173,8 +255,13 @@ export async function createBooking(req: Request, res: Response) {
         // 6. Double-booking Protection inside Database Transaction with concurrency lock
         const newBooking = await prisma.$transaction(async (tx) => {
             // Acquire transaction-scoped advisory lock for the instructor and date to prevent race conditions
-            const lockKey = `inst_sched_${instructor.id}_${parsedDate.toISOString().slice(0, 10)}`;
+            const lockKey = `inst_sched_${instructor.id}_${window.localDate}`;
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+            const blocked = await tx.instructor_blocked_dates.findUnique({
+                where: { instructor_id_date: { instructor_id: instructor.id, date: parsedDate } },
+            });
+            if (blocked) throw new BookingInputError("Instructor is unavailable on the selected local date");
 
             if (is_trial) {
                 const trialKey = `trial_${instructor.id}_${client.id}`;
@@ -187,18 +274,19 @@ export async function createBooking(req: Request, res: Response) {
             const existingSessions = await tx.sessions.findMany({
                 where: {
                     instructor_id: instructor.id,
-                    session_date: parsedDate,
                     session_status: {
                         in: ["PENDING", "CONFIRMED", "IN_PROGRESS"],
                     },
+                    OR: [
+                        { start_at: { lt: window.endAt }, end_at: { gt: window.startAt } },
+                        { start_at: null, session_date: parsedDate },
+                    ],
                 },
             });
 
             // Interval overlap check: start_time < existing.end_time AND end_time > existing.start_time
             const hasConflict = existingSessions.some((s) => {
-                const sStart = parseTimeString(s.start_time);
-                const sEnd = parseTimeString(s.end_time);
-                return parsedStartTime < sEnd && parsedEndTime > sStart;
+                return legacySessionOverlaps(s, window.startAt, window.endAt, parsedStartTime, parsedEndTime);
             });
 
             if (hasConflict) {
@@ -212,19 +300,22 @@ export async function createBooking(req: Request, res: Response) {
                     instructor_id: instructor.id,
                     service_id: serviceIdNum,
                     session_title: `${serviceName} with ${instructor.users_instructors_user_idTousers.full_name}`,
-                    session_description: notes ? String(notes).slice(0, 500) : null,
+                    session_description: notes ? notes : null,
                     session_date: parsedDate,
                     start_time: parsedStartTime,
                     end_time: parsedEndTime,
+                    start_at: window.startAt,
+                    end_at: window.endAt,
+                    timezone: window.timezone,
                     duration_minutes: durationMinutes,
                     session_mode: session_mode ? String(session_mode).toUpperCase() as any : "ONLINE",
-                    location: location ? String(location) : null,
+                    location: location || null,
                     session_fee: sessionFee,
                     platform_fee: platformFee,
                     instructor_amount: instructorAmount,
                     payment_status: "PENDING",
                     session_status: "PENDING",
-                    notes: notes ? String(notes) : null,
+                    notes: notes || null,
                 },
                 include: bookingInclude,
             });
@@ -236,7 +327,7 @@ export async function createBooking(req: Request, res: Response) {
                 data: {
                     user_id: instructor.users_instructors_user_idTousers.id,
                     title: "New Booking Request",
-                    message: `New booking request from a student for ${serviceName} on ${session_date}.`,
+                    message: `New booking request from a student for ${serviceName} on ${window.localDate} at ${String(start_time).slice(0, 5)} (${window.timezone}).`,
                     notification_type: "BOOKING",
                     redirect_url: `/instructor/bookings/${created.id}`,
                 },
@@ -251,7 +342,7 @@ export async function createBooking(req: Request, res: Response) {
             data: newBooking,
         });
     } catch (error: any) {
-        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error instanceof BookingInputError || error instanceof SchedulingInputError) return res.status(400).json({success:false,message:error.message});
         if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         if (error.message === "CONFLICT_SLOT_UNAVAILABLE") {
             return res.status(409).json({
@@ -281,6 +372,10 @@ export async function getMyClientBookings(req: Request, res: Response) {
         const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
         const timeframe = req.query.timeframe ? String(req.query.timeframe).toLowerCase() : undefined; // "upcoming" | "past"
 
+        const validStatuses = ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "RESCHEDULED", "NO_SHOW"];
+        if (status && !validStatuses.includes(status)) throw new BookingInputError("Invalid booking status filter");
+        if (timeframe && !["upcoming", "past"].includes(timeframe)) throw new BookingInputError("Invalid booking timeframe filter");
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
@@ -307,13 +402,13 @@ export async function getMyClientBookings(req: Request, res: Response) {
             where.session_status = status;
         }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const now = new Date();
+        const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
         if (timeframe === "upcoming") {
-            where.session_date = { gte: today };
+            where.AND = [{ OR: [{ start_at: { gte: now } }, { start_at: null, session_date: { gte: todayUtc } }] }];
         } else if (timeframe === "past") {
-            where.session_date = { lt: today };
+            where.AND = [{ OR: [{ start_at: { lt: now } }, { start_at: null, session_date: { lt: todayUtc } }] }];
         }
 
         const [total, bookings] = await Promise.all([
@@ -361,6 +456,10 @@ export async function getMyInstructorBookings(req: Request, res: Response) {
         const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
         const timeframe = req.query.timeframe ? String(req.query.timeframe).toLowerCase() : undefined;
 
+        const validStatuses = ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "RESCHEDULED", "NO_SHOW"];
+        if (status && !validStatuses.includes(status)) throw new BookingInputError("Invalid booking status filter");
+        if (timeframe && !["upcoming", "past"].includes(timeframe)) throw new BookingInputError("Invalid booking timeframe filter");
+
         if (!userId) {
             return res.status(401).json({
                 success: false,
@@ -386,13 +485,13 @@ export async function getMyInstructorBookings(req: Request, res: Response) {
             where.session_status = status;
         }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const now = new Date();
+        const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
         if (timeframe === "upcoming") {
-            where.session_date = { gte: today };
+            where.AND = [{ OR: [{ start_at: { gte: now } }, { start_at: null, session_date: { gte: todayUtc } }] }];
         } else if (timeframe === "past") {
-            where.session_date = { lt: today };
+            where.AND = [{ OR: [{ start_at: { lt: now } }, { start_at: null, session_date: { lt: todayUtc } }] }];
         }
 
         const [total, bookings] = await Promise.all([
@@ -703,6 +802,19 @@ export async function completeBooking(req: Request, res: Response) {
             });
         }
 
+        // Validate that the session has actually occurred (end time has passed)
+        const sessionEnd = booking.end_at ? new Date(booking.end_at) : new Date(booking.session_date);
+        if (!booking.end_at) {
+            const endTimeParts = booking.end_time.toISOString().match(/(\d{2}):(\d{2}):(\d{2})/);
+            if (endTimeParts) sessionEnd.setUTCHours(parseInt(endTimeParts[1]), parseInt(endTimeParts[2]), parseInt(endTimeParts[3]));
+        }
+        if (sessionEnd > new Date()) {
+            return res.status(400).json({
+                success: false,
+                message: "Cannot complete a session that hasn't ended yet",
+            });
+        }
+
         const updated = await prisma.$transaction(async (tx) => {
             const resSession = await tx.sessions.update({
                 where: { id: bookingId, session_status: booking.session_status, updated_at: booking.updated_at, session_date: booking.session_date, start_time: booking.start_time, end_time: booking.end_time },
@@ -854,7 +966,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
         const userId = req.user?.userId;
         const userRole = req.user?.role;
         const bookingId = String(req.params.id);
-        const { new_session_date, new_start_time, new_end_time, reason } = req.body || {};
+        const { new_session_date, new_start_time, new_end_time, reason, timezone, disambiguation } = req.body || {};
 
         if (!userId) {
             return res.status(401).json({
@@ -863,17 +975,17 @@ export async function rescheduleBooking(req: Request, res: Response) {
             });
         }
 
-        if (!new_session_date || !new_start_time || !new_end_time) {
+        if (!new_session_date || !new_start_time) {
             return res.status(400).json({
                 success: false,
-                message: "new_session_date, new_start_time, and new_end_time are required",
+                message: "new_session_date and new_start_time are required",
             });
         }
 
         const booking = await prisma.sessions.findUnique({
             where: { id: bookingId },
             include: {
-                instructors: { select: { id: true, user_id: true } },
+                instructors: { include: { availability: true } },
                 clients: { select: { user_id: true } },
             },
         });
@@ -903,32 +1015,46 @@ export async function rescheduleBooking(req: Request, res: Response) {
             });
         }
 
-        const window = validateBookingWindow(new_session_date, new_start_time, new_end_time);
-        const parsedDate = window.date, parsedStart = window.start, parsedEnd = window.end;
-        const durationMinutes = window.duration;
         if (!["PENDING", "CONFIRMED", "RESCHEDULED"].includes(booking.session_status || "")) throw new BookingInputError("This session cannot be rescheduled");
-        if (durationMinutes !== booking.duration_minutes) throw new BookingInputError("Rescheduling must preserve the original duration and price");
-        const availability = await prisma.availability.findMany({where:{instructor_id:booking.instructor_id}});
-        if (!slotContains(availability, parsedDate, parsedStart, parsedEnd)) throw new BookingInputError("Selected time is outside the instructor's published availability");
+        if (!booking.instructors.timezone || !booking.instructors.availability_timezone_confirmed) throw new BookingInputError("Instructor must confirm an IANA timezone before rescheduling");
+        if (!booking.duration_minutes) throw new BookingInputError("Historical booking has no authoritative duration and cannot be rescheduled automatically");
+        if (timezone !== undefined && validateTimeZone(timezone) !== booking.instructors.timezone) throw new BookingInputError("timezone must match the instructor's timezone");
+        const window = resolveBookingWindow({
+            date: new_session_date,
+            startTime: new_start_time,
+            requestedEndTime: new_end_time,
+            timezone: booking.instructors.timezone,
+            durationMinutes: booking.duration_minutes,
+            disambiguation,
+        });
+        const parsedDate = window.date, parsedStart = window.start, parsedEnd = window.end;
+        assertMinimumNotice(window.startAt, booking.instructors.minimum_booking_notice);
+        if (!slotContains(booking.instructors.availability, parsedDate, parsedStart, parsedEnd)) throw new BookingInputError("Selected time is outside the instructor's published availability");
 
         // Reschedule in database transaction with double-booking check and concurrency lock
         const updated = await prisma.$transaction(async (tx) => {
-            const lockKey = `inst_sched_${booking.instructor_id}_${String(new_session_date).slice(0, 10)}`;
+            const lockKey = `inst_sched_${booking.instructor_id}_${window.localDate}`;
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+            const blocked = await tx.instructor_blocked_dates.findUnique({
+                where: { instructor_id_date: { instructor_id: booking.instructor_id, date: parsedDate } },
+            });
+            if (blocked) throw new BookingInputError("Instructor is unavailable on the selected local date");
 
             const conflicting = await tx.sessions.findMany({
                 where: {
                     id: { not: bookingId },
                     instructor_id: booking.instructor_id,
-                    session_date: parsedDate,
                     session_status: { in: ["PENDING", "CONFIRMED", "IN_PROGRESS"] },
+                    OR: [
+                        { start_at: { lt: window.endAt }, end_at: { gt: window.startAt } },
+                        { start_at: null, session_date: parsedDate },
+                    ],
                 },
             });
 
             const hasConflict = conflicting.some((s) => {
-                const sStart = parseTimeString(s.start_time);
-                const sEnd = parseTimeString(s.end_time);
-                return parsedStart < sEnd && parsedEnd > sStart;
+                return legacySessionOverlaps(s, window.startAt, window.endAt, parsedStart, parsedEnd);
             });
 
             if (hasConflict) {
@@ -941,7 +1067,10 @@ export async function rescheduleBooking(req: Request, res: Response) {
                     session_date: parsedDate,
                     start_time: parsedStart,
                     end_time: parsedEnd,
-                    duration_minutes: durationMinutes,
+                    start_at: window.startAt,
+                    end_at: window.endAt,
+                    timezone: window.timezone,
+                    duration_minutes: booking.duration_minutes,
                     session_status: "PENDING", // Rescheduled bookings need re-confirmation
                     notes: reason ? `Rescheduled: ${reason}` : booking.notes,
                     updated_at: new Date(),
@@ -954,7 +1083,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
                 data: {
                     user_id: notifyRecipientUserId,
                     title: "Booking Rescheduled",
-                    message: `Booking has been rescheduled to ${new_session_date}. Please review and confirm.`,
+                    message: `Booking has been rescheduled to ${window.localDate} at ${String(new_start_time).slice(0, 5)} (${window.timezone}). Please review and confirm.`,
                     notification_type: "BOOKING",
                     redirect_url: `/bookings/${bookingId}`,
                 },
@@ -969,7 +1098,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
             data: updated,
         });
     } catch (error: any) {
-        if (error instanceof BookingInputError) return res.status(400).json({success:false,message:error.message});
+        if (error instanceof BookingInputError || error instanceof SchedulingInputError) return res.status(400).json({success:false,message:error.message});
         if (error.code === "P2025") return res.status(409).json({success:false,message:"Booking changed during this request. Reload and try again."});
         if (error.message === "CONFLICT_SLOT_UNAVAILABLE") {
             return res.status(409).json({

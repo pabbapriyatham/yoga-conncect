@@ -10,15 +10,19 @@
     "seed": "tsx scripts/seed.ts",
     "test": "npm run build && node --test tests/*.test.cjs",
     "test:integration": "tsx scripts/testSuite.ts",
-    "typecheck": "tsc --noEmit"
+    "test:scheduling:live": "tsx scripts/testScheduling.ts",
+    "test:payments:live": "tsx scripts/testPayments.ts",
+    "typecheck": "tsc --noEmit",
+    "check:database": "tsx scripts/checkDatabase.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@prisma/adapter-pg": "^7.9.1",
-    "@prisma/client": "^7.9.1",
+    "@js-temporal/polyfill": "^0.5.1",
+    "@prisma/adapter-pg": "^7.10.0",
+    "@prisma/client": "^7.10.0",
     "@supabase/supabase-js": "^2.112.3",
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",
@@ -27,10 +31,10 @@
     "express": "^5.2.1",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
-    "morgan": "^1.11.0",
-    "multer": "^2.2.0",
+    "morgan": "^1.12.1",
+    "multer": "^2.4.0",
     "pg": "^8.23.0",
-    "prisma": "^7.9.1"
+    "razorpay": "^2.9.8"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
@@ -41,6 +45,7 @@
     "@types/multer": "^2.2.0",
     "@types/node": "^26.2.0",
     "nodemon": "^3.1.14",
+    "prisma": "^7.10.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2"
   }

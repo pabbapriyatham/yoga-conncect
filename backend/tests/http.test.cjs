@@ -1,5 +1,6 @@
 const {test,before,after}=require('node:test');
 const assert=require('node:assert/strict');
+const jwt=require('jsonwebtoken');
 process.env.NODE_ENV='test';
 process.env.JWT_SECRET='isolated-http-test-secret';
 const prisma={$queryRaw:async()=>[{ready:1}]};
@@ -26,6 +27,24 @@ test('allowed browser receives CORS header, untrusted browser receives 403',asyn
 test('protected routes reject absent bearer token before database access',async()=>{
   assert.equal((await fetch(base+'/api/clients/me')).status,401);
   assert.equal((await fetch(base+'/api/admin/users')).status,401);
+});
+test('route parameters reject malformed UUIDs before controller database access',async()=>{
+  const user={id:'11111111-1111-4111-8111-111111111111',role:'CLIENT',account_status:'ACTIVE'};
+  prisma.users={findUnique:async()=>user};
+  const token=jwt.sign({userId:user.id,role:user.role},process.env.JWT_SECRET);
+  const headers={Authorization:`Bearer ${token}`};
+  for(const path of ['/api/bookings/not-a-uuid','/api/favorites/not-a-uuid','/api/notifications/not-a-uuid/read','/api/payments/bookings/not-a-uuid']){
+    const method=path.includes('/read')?'PATCH':'GET';
+    assert.equal((await fetch(base+path,{method,headers})).status,400);
+  }
+  assert.equal((await fetch(base+'/api/instructors/not-a-uuid')).status,400);
+});
+test('Phase D payment endpoints enforce authentication and webhook signatures',async()=>{
+  const id='33333333-3333-4333-8333-333333333333';
+  for(const path of ['/api/payments/verify',`/api/payments/bookings/${id}/order`,`/api/payments/${id}/refund`,`/api/payments/${id}/reconcile`]){
+    assert.equal((await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
+  }
+  assert.equal((await fetch(base+'/api/payments/webhook',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,400);
 });
 test('malformed JSON is a 400 and empty registration is a 400',async()=>{
   const bad=await fetch(base+'/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:'{invalid'});assert.equal(bad.status,400);

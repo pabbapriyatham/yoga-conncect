@@ -53,7 +53,7 @@ export async function addFavorite(req: Request, res: Response) {
             },
         });
 
-        if (!instructor || instructor.users_instructors_user_idTousers.account_status !== "ACTIVE") {
+        if (!instructor || instructor.profile_status !== "PUBLISHED" || instructor.users_instructors_user_idTousers.account_status !== "ACTIVE") {
             return res.status(404).json({
                 success: false,
                 message: "Instructor not found or inactive",
@@ -157,7 +157,13 @@ export async function getMyFavorites(req: Request, res: Response) {
         const clientId = await getClientId(userId);
 
         const favorites = await prisma.favorites.findMany({
-            where: { client_id: clientId },
+            where: {
+                client_id: clientId,
+                instructors: {
+                    profile_status: "PUBLISHED",
+                    users_instructors_user_idTousers: { account_status: "ACTIVE" },
+                },
+            },
             orderBy: { created_at: "desc" },
             include: {
                 instructors: {

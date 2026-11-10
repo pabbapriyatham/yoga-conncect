@@ -6,16 +6,26 @@ const {parseClock,parseBookingDate,validateBookingWindow,slotContains}=require('
 const {databaseConfig}=require('../dist/src/lib/databaseConfig');
 const {originAllowed,createAuthLimiter}=require('../dist/src/middleware/security.middleware');
 const {validatePassword}=require('../dist/src/utils/passwordValidation');
+const {assertDedicatedTestDatabase}=require('../dist/src/utils/testDatabaseSafety');
+const {validateTimeZone,localDateTimeToUtc,formatInstantInTimeZone}=require('../dist/src/utils/timezone');
 
 // Controller regression tests inject the database boundary. They do not touch
 // Supabase, seed records, or claim to test actual PostgreSQL lock semantics.
 const prisma={};
 const dbPath=require.resolve('../dist/src/lib/prisma');
 require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{prisma}};
+const storagePath=require.resolve('../dist/src/lib/supabase');
+require.cache[storagePath]={id:storagePath,filename:storagePath,loaded:true,exports:{supabase:{}}};
+const completionPath=require.resolve('../dist/src/utils/profileCompletion');
+require.cache[completionPath]={id:completionPath,filename:completionPath,loaded:true,exports:{calculateAndSaveProfileCompletion:async()=>50}};
 const auth=require('../dist/src/controllers/auth.controller');
 const {authenticate}=require('../dist/src/middleware/auth.middleware');
 const bookings=require('../dist/src/controllers/booking.controller');
 const payments=require('../dist/src/controllers/payment.controller');
+const instructors=require('../dist/src/controllers/instructor.controller');
+const publicProfiles=require('../dist/src/controllers/public.controller');
+const clients=require('../dist/src/controllers/client.controller');
+const adminController=require('../dist/src/controllers/admin.controller');
 const uid='11111111-1111-4111-8111-111111111111';
 const iid='22222222-2222-4222-8222-222222222222';
 const bid='33333333-3333-4333-8333-333333333333';
@@ -32,6 +42,10 @@ test('database config decodes escaped credentials and verifies remote TLS',()=>{
 });
 test('database config rejects disabled and unverified TLS in production',()=>{
   for(const mode of ['disable','no-verify'])assert.throws(()=>databaseConfig({DATABASE_URL:'postgres://u:p@example.com/db',NODE_ENV:'production',PGSSLMODE:mode}));
+});
+test('live suite refuses the current database even when credentials or options differ',()=>{
+  assert.throws(()=>assertDedicatedTestDatabase({RUN_DATABASE_TESTS:'1',DATABASE_URL:'postgres://project:prod@db.example.com/yoga?sslmode=verify-full',TEST_DATABASE_URL:'postgres://project:test@db.example.com/yoga?application_name=tests'}),/different database/);
+  assert.doesNotThrow(()=>assertDedicatedTestDatabase({RUN_DATABASE_TESTS:'1',DATABASE_URL:'postgres://project:prod@db.example.com/yoga',TEST_DATABASE_URL:'postgres://project:test@db-test.example.com/yoga'}));
 });
 test('production CORS accepts only configured origins and non-browser requests',()=>{
   const env={NODE_ENV:'production',FRONTEND_URL:'https://yoga.example'};
@@ -63,6 +77,26 @@ test('clock parser rejects overflow and coerced inputs',()=>{
 test('calendar dates are strict and canonical for advisory lock keys',()=>{
   for(const value of ['2099-02-29','2099-02-31','2099-1-01','2099-01-01T00:00:00Z',{}])assert.throws(()=>parseBookingDate(value));
   assert.equal(parseBookingDate('2028-02-29').toISOString().slice(0,10),'2028-02-29');
+});
+test('IANA timezone validation accepts regions and rejects abbreviations or offsets',()=>{
+  for(const zone of ['Europe/Paris','Asia/Kolkata','America/New_York','Australia/Sydney'])assert.equal(validateTimeZone(zone),zone);
+  for(const zone of ['Paris','IST','CET','GMT+5:30','Europe/InvalidCity','abc'])assert.throws(()=>validateTimeZone(zone));
+});
+test('local scheduling conversion respects winter and summer offsets',()=>{
+  assert.equal(localDateTimeToUtc('2027-01-11','09:00','Europe/Paris').instant.toISOString(),'2027-01-11T08:00:00.000Z');
+  assert.equal(localDateTimeToUtc('2027-07-12','09:00','Europe/Paris').instant.toISOString(),'2027-07-12T07:00:00.000Z');
+  assert.equal(localDateTimeToUtc('2027-01-13','09:00','Asia/Kolkata').instant.toISOString(),'2027-01-13T03:30:00.000Z');
+});
+test('spring-forward nonexistent local time is rejected',()=>{
+  assert.throws(()=>localDateTimeToUtc('2027-03-28','02:30','Europe/Paris'),/does not exist/);
+});
+test('fall-back ambiguous local time requires and honors explicit disambiguation',()=>{
+  assert.throws(()=>localDateTimeToUtc('2027-10-31','02:30','Europe/Paris'),/ambiguous/);
+  assert.equal(localDateTimeToUtc('2027-10-31','02:30','Europe/Paris','earlier').instant.toISOString(),'2027-10-31T00:30:00.000Z');
+  assert.equal(localDateTimeToUtc('2027-10-31','02:30','Europe/Paris','later').instant.toISOString(),'2027-10-31T01:30:00.000Z');
+});
+test('UTC instants round-trip to instructor-local display parts',()=>{
+  assert.deepEqual(formatInstantInTimeZone('2027-01-14T14:00:00.000Z','America/New_York'),{date:'2027-01-14',time:'09:00',offset:'-05:00',timezone:'America/New_York'});
 });
 test('booking windows reject reversed, oversized, and past sessions',()=>{
   for(const [day,start,end] of [['2000-01-01','09:00','10:00'],['2099-01-01','10:00','09:00'],['2099-01-01','09:00','09:10'],['2099-01-01','09:00','18:00']])assert.throws(()=>validateBookingWindow(day,start,end));
@@ -116,24 +150,71 @@ test('unsupported JWT algorithms and malformed claims are rejected',async()=>{
     const res=response();await authenticate({headers:{authorization:'Bearer '+token}},res,()=>assert.fail());assert.equal(res.statusCode,401);
   }
 });
+test('instructor profile allowlist ignores lifecycle and verification fields',async()=>{
+  let written;prisma.instructors={findUnique:async()=>({id:iid}),update:async({data})=>(written=data,{id:iid,...data})};
+  const res=response();await instructors.updateMyInstructorProfile({user:{userId:iid},body:{headline:'Safe edit',profile_status:'PUBLISHED',verified:true,verification_level:'PREMIUM_VERIFIED',user_id:uid}},res);
+  assert.equal(res.statusCode,200);assert.equal(written.headline,'Safe edit');
+  for(const field of ['profile_status','verified','verification_level','user_id'])assert.equal(Object.hasOwn(written,field),false);
+});
+test('instructor profile and availability reject string booleans',async()=>{
+  prisma.instructors={findUnique:async()=>({id:iid}),update:()=>assert.fail('must not update')};
+  let res=response();await instructors.updateMyInstructorProfile({user:{userId:iid},body:{offers_free_trial:'false'}},res);assert.equal(res.statusCode,400);
+  for(const body of [{hourly_rate:'1000'},{experience_years:false},{latitude:'10'},{minimum_booking_notice:'24'}]){res=response();await instructors.updateMyInstructorProfile({user:{userId:iid},body},res);assert.equal(res.statusCode,400)}
+  res=response();await instructors.updateMyAvailability({user:{userId:iid},body:{slots:[{day_of_week:1,start_time:'09:00',end_time:'10:00',is_available:'false'}]}},res);assert.equal(res.statusCode,400);
+  res=response();await instructors.updateMyAvailability({user:{userId:iid},body:{slots:[{day_of_week:'1',start_time:'09:00',end_time:'10:00'}]}},res);assert.equal(res.statusCode,400);
+});
+test('public instructor detail requires a published profile',async()=>{
+  let where;prisma.instructors={findFirst:async query=>(where=query.where,null)};
+  const res=response();await publicProfiles.getPublicInstructorById({params:{id:iid},headers:{}},res);assert.equal(res.statusCode,404);assert.equal(where.profile_status,'PUBLISHED');assert.equal(where.users_instructors_user_idTousers.account_status,'ACTIVE');
+});
+test('public marketplace rejects invalid enum, boolean, range, and ID filters',async()=>{
+  for(const query of [{teaching_mode:'REMOTE'},{featured:'yes'},{min_price:'abc'},{min_price:'10',max_price:'5'},{style_id:'1.5'}]){const res=response();await publicProfiles.getPublicInstructors({query,headers:{}},res);assert.equal(res.statusCode,400)}
+});
+test('client profile rejects impossible calendar dates',async()=>{
+  const res=response();await clients.updateMyClientProfile({user:{userId:uid},body:{date_of_birth:'2025-02-30'}},res);assert.equal(res.statusCode,400);
+});
+test('client profile rejects wrong field types instead of clearing data',async()=>{
+  for(const body of [{gender:false},{phone:123},{full_name:{}},{profile_photo:[]}]){const res=response();await clients.updateMyClientProfile({user:{userId:uid},body},res);assert.equal(res.statusCode,400)}
+});
+test('specialization and language arrays reject coerced or malformed IDs',async()=>{
+  prisma.instructors={findUnique:async()=>({id:iid})};
+  let res=response();await instructors.updateMySpecializations({user:{userId:uid},body:{yoga_style_ids:['1'],service_ids:[],condition_ids:[]}},res);assert.equal(res.statusCode,400);
+  res=response();await instructors.updateMyLanguages({user:{userId:uid},body:{language_ids:[true]}},res);assert.equal(res.statusCode,400);
+});
+test('certificate metadata rejects wrong types before storage access',async()=>{
+  const res=response();await instructors.createMyCertificate({user:{userId:uid},body:{certificate_name:{},issuing_organization:'Issuer'},file:{originalname:'cert.pdf',mimetype:'application/pdf',buffer:Buffer.from('%PDF-1.7'),size:8}},res);assert.equal(res.statusCode,400);
+});
+test('admin verification rejects coerced and contradictory states',async()=>{
+  for(const body of [{verified:'false'},{verified:false,verification_level:'VERIFIED'}]){
+    const res=response();await adminController.updateInstructorVerification({user:{userId:uid},params:{id:iid},body},res);assert.equal(res.statusCode,400);
+  }
+});
+test('admin list filters reject invalid enums and malformed UUIDs before database access',async()=>{
+  let res=response();await adminController.getAdminBookings({query:{status:'not-a-status'}},res);assert.equal(res.statusCode,400);
+  res=response();await adminController.getAdminReviews({query:{instructor_id:'not-a-uuid'}},res);assert.equal(res.statusCode,400);
+  res=response();await adminController.getAdminUsers({query:{role:'OWNER'}},res);assert.equal(res.statusCode,400);
+});
 
 function bookingFixture(){
   const date=parseBookingDate('2099-01-01');
-  const instructor={id:iid,user_id:iid,profile_status:'PUBLISHED',hourly_rate:1500,offers_free_trial:true,trial_duration_minutes:30,accepting_new_clients:true,users_instructors_user_idTousers:{id:iid,account_status:'ACTIVE',full_name:'Teacher'},availability:[{day_of_week:date.getUTCDay(),start_time:parseClock('09:00'),end_time:parseClock('17:00'),is_available:true}],instructor_services:[]};
+  const instructor={id:iid,user_id:iid,profile_status:'PUBLISHED',hourly_rate:1500,offers_free_trial:true,trial_duration_minutes:30,session_duration_minutes:60,minimum_booking_notice:0,timezone:'Europe/Paris',availability_timezone_confirmed:true,accepting_new_clients:true,users_instructors_user_idTousers:{id:iid,account_status:'ACTIVE',full_name:'Teacher'},availability:[{day_of_week:date.getUTCDay(),start_time:parseClock('09:00'),end_time:parseClock('17:00'),is_available:true}],instructor_services:[]};
   prisma.clients={findUnique:async()=>({id:uid})};prisma.instructors={findUnique:async()=>instructor};
   prisma.sessions={findMany:async()=>[],create:async({data})=>({id:bid,...data})};
-  prisma.notifications={create:async()=>({})};prisma.instructor_trial_sessions={findUnique:async()=>null,create:async()=>({})};
+  prisma.notifications={create:async()=>({})};prisma.instructor_trial_sessions={findUnique:async()=>null,create:async()=>({})};prisma.instructor_blocked_dates={findUnique:async()=>null};
   prisma.$executeRaw=async()=>1;prisma.$transaction=fn=>fn(prisma);
   return {user:{userId:uid,role:'CLIENT'},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'09:00',end_time:'10:00',session_mode:'ONLINE'}};
 }
 test('booking rejects invalid clocks before any database query',async()=>{
   const res=response();await bookings.createBooking({user:{userId:uid},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'25:00',end_time:'26:00'}},res);assert.equal(res.statusCode,400);
 });
+test('booking rejects malformed instructor UUIDs before database access',async()=>{
+  const res=response();await bookings.createBooking({user:{userId:uid},body:{instructor_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',session_date:'2099-01-01',start_time:'09:00',end_time:'10:00'}},res);assert.equal(res.statusCode,400);
+});
 test('booking ignores client price and uses the instructor rate',async()=>{
   const req=bookingFixture();req.body.price=1;const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,201);assert.equal(res.body.data.session_fee,1500);
 });
 test('booking rejects unsupported services and out-of-schedule requests',async()=>{
-  for(const body of [{service_id:99},{start_time:'08:00',end_time:'09:00'},{is_trial:'false'}]){const req=bookingFixture();Object.assign(req.body,body);const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,400)}
+  for(const body of [{service_id:99},{service_id:'1'},{start_time:'08:00',end_time:'09:00'},{is_trial:'false'},{notes:{}},{location:false}]){const req=bookingFixture();Object.assign(req.body,body);const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,400)}
 });
 test('trial bookings have the configured duration and are persisted atomically',async()=>{
   let recorded;const req=bookingFixture();req.body.is_trial=true;const tooLong=response();await bookings.createBooking(req,tooLong);assert.equal(tooLong.statusCode,400);
@@ -144,15 +225,21 @@ test('a previously used trial is rejected',async()=>{
   const req=bookingFixture();Object.assign(req.body,{is_trial:true,end_time:'09:30'});prisma.instructor_trial_sessions.findUnique=async()=>({id:'used'});const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,400);
 });
 test('overlapping bookings return actionable conflict response',async()=>{
-  const req=bookingFixture();prisma.sessions.findMany=async()=>[{start_time:parseClock('09:30'),end_time:parseClock('10:30')}];const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,409);
+  const req=bookingFixture();prisma.sessions.findMany=async()=>[{start_time:parseClock('08:30'),end_time:parseClock('09:30')}];const res=response();await bookings.createBooking(req,res);assert.equal(res.statusCode,409);
 });
 test('stale completion cannot increment totals or send notifications',async()=>{
-  let counters=0;const booking={id:bid,instructor_id:iid,session_status:'CONFIRMED',updated_at:new Date(),session_date:parseBookingDate('2099-01-01'),start_time:parseClock('09:00'),end_time:parseClock('10:00'),instructors:{id:iid,user_id:iid},clients:{user_id:uid}};
+  let counters=0;const booking={id:bid,instructor_id:iid,session_status:'CONFIRMED',updated_at:new Date(),session_date:parseBookingDate('2020-01-01'),start_time:parseClock('09:00'),end_time:parseClock('10:00'),instructors:{id:iid,user_id:iid},clients:{user_id:uid}};
   prisma.sessions={findUnique:async()=>booking,update:async({where})=>{assert.equal(where.session_status,'CONFIRMED');assert.equal(where.updated_at,booking.updated_at);throw {code:'P2025'}}};prisma.instructors={update:async()=>counters++};prisma.$transaction=fn=>fn(prisma);
   const res=response();await bookings.completeBooking({user:{userId:iid,role:'INSTRUCTOR'},params:{id:bid}},res);assert.equal(res.statusCode,409);assert.equal(counters,0);
 });
+test('future sessions cannot be marked complete',async()=>{
+  const booking={id:bid,instructor_id:iid,session_status:'CONFIRMED',updated_at:new Date(),session_date:parseBookingDate('2099-01-01'),start_time:parseClock('09:00'),end_time:parseClock('10:00'),instructors:{id:iid,user_id:iid},clients:{user_id:uid}};
+  prisma.sessions={findUnique:async()=>booking,update:()=>assert.fail('must not update')};
+  const res=response();await bookings.completeBooking({user:{userId:iid,role:'INSTRUCTOR'},params:{id:bid}},res);assert.equal(res.statusCode,400);
+});
 test('rescheduling cannot increase duration while retaining a cheaper price',async()=>{
-  prisma.sessions={findUnique:async()=>({session_status:'CONFIRMED',duration_minutes:30,instructors:{id:iid,user_id:iid},clients:{user_id:uid}})};
+  bookingFixture();
+  prisma.sessions={findUnique:async()=>({instructor_id:iid,session_date:parseBookingDate('2098-01-01'),start_time:parseClock('09:00'),end_time:parseClock('09:30'),session_status:'CONFIRMED',duration_minutes:30,instructors:{id:iid,user_id:iid,timezone:'Europe/Paris',availability_timezone_confirmed:true,minimum_booking_notice:0,availability:[{day_of_week:5,start_time:parseClock('09:00'),end_time:parseClock('17:00'),is_available:true}]},clients:{user_id:uid}})};
   const res=response();await bookings.rescheduleBooking({user:{userId:uid,role:'CLIENT'},params:{id:bid},body:{new_session_date:'2099-01-01',new_start_time:'09:00',new_end_time:'11:00'}},res);assert.equal(res.statusCode,400);
 });
 function paymentFixture(){
@@ -180,7 +267,13 @@ test('upload signatures reject HTML disguised as an image',()=>{
 });
 test('reviews reject fractional or partially numeric ratings',async()=>{
   const {createReview}=require('../dist/src/controllers/review.controller');
-  for(const rating of [4.5,'5garbage',true]){const res=response();await createReview({user:{userId:uid},params:{instructorId:iid},body:{session_id:bid,rating}},res);assert.equal(res.statusCode,400)}
+  for(const rating of [4.5,'4','5garbage',true]){const res=response();await createReview({user:{userId:uid},params:{instructorId:iid},body:{session_id:bid,rating}},res);assert.equal(res.statusCode,400)}
+});
+test('reviews reject future sessions even if their status is completed',async()=>{
+  const {createReview}=require('../dist/src/controllers/review.controller');
+  prisma.clients={findUnique:async()=>({id:uid})};
+  prisma.sessions={findUnique:async()=>({client_id:uid,instructor_id:iid,session_status:'COMPLETED',session_date:parseBookingDate('2099-01-01'),end_time:parseClock('10:00'),instructors:{user_id:iid}})};
+  const res=response();await createReview({user:{userId:uid},params:{instructorId:iid},body:{session_id:bid,rating:5}},res);assert.equal(res.statusCode,400);assert.match(res.body.message,/before it has ended/);
 });
 test('rating recalculation acquires shared lock before reading the aggregate',async()=>{
   const {recalculateInstructorRating}=require('../dist/src/controllers/review.controller');const events=[];

@@ -14,6 +14,9 @@ import {
     deleteMyGalleryImage,
     getMyAvailability,
     updateMyAvailability,
+    getMyBlockedDates,
+    upsertMyBlockedDate,
+    deleteMyBlockedDate,
 } from "../controllers/instructor.controller";
 
 import { getMyInstructorBookings } from "../controllers/booking.controller";
@@ -26,6 +29,7 @@ import {
 import { authenticate } from "../middleware/auth.middleware";
 import { requireRole } from "../middleware/role.middleware";
 import { uploadCertificate, uploadGalleryImage } from "../middleware/upload.middleware";
+import { validateUuidParam } from "../middleware/validateUuidParam";
 
 const router = Router();
 
@@ -99,7 +103,29 @@ router.delete(
     "/me/certificates/:id",
     authenticate,
     requireRole("INSTRUCTOR"),
+    validateUuidParam("id", "certificate ID"),
     deleteMyCertificate
+);
+
+router.get(
+    "/me/blocked-dates",
+    authenticate,
+    requireRole("INSTRUCTOR"),
+    getMyBlockedDates
+);
+
+router.post(
+    "/me/blocked-dates",
+    authenticate,
+    requireRole("INSTRUCTOR"),
+    upsertMyBlockedDate
+);
+
+router.delete(
+    "/me/blocked-dates/:date",
+    authenticate,
+    requireRole("INSTRUCTOR"),
+    deleteMyBlockedDate
 );
 
 // Gallery
@@ -122,6 +148,7 @@ router.delete(
     "/me/gallery/:id",
     authenticate,
     requireRole("INSTRUCTOR"),
+    validateUuidParam("id", "gallery image ID"),
     deleteMyGalleryImage
 );
 
@@ -156,6 +183,6 @@ router.get(
 router.get("/", getPublicInstructors);
 
 // Public single instructor profile
-router.get("/:id", getPublicInstructorById);
+router.get("/:id", validateUuidParam("id", "instructor ID"), getPublicInstructorById);
 
 export default router;

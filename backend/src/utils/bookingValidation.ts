@@ -12,7 +12,6 @@ export function parseClock(value: unknown): Date {
   const [hours, minutes, seconds = 0] = value.split(":").map(Number);
   return new Date(Date.UTC(1970, 0, 1, hours, minutes, seconds));
 }
-
 export function parseBookingDate(value: unknown): Date {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     throw new BookingInputError("Date must use YYYY-MM-DD");
@@ -41,4 +40,27 @@ export function validateBookingWindow(dateValue: unknown, startValue: unknown, e
 export function slotContains(slots: Array<{day_of_week: number; start_time: Date; end_time: Date; is_available?: boolean | null}>, date: Date, start: Date, end: Date) {
   const day = date.getUTCDay();
   return slots.some(slot => slot.is_available !== false && slot.day_of_week % 7 === day && parseClock(slot.start_time) <= start && parseClock(slot.end_time) >= end);
+}
+
+export function validateMinimumNotice(
+  date: Date,
+  start: Date,
+  minimumNoticeHours = 0,
+  now = new Date()
+) {
+  if (!minimumNoticeHours || minimumNoticeHours <= 0) return;
+  const sessionUtcTime = new Date(
+    Date.UTC(
+      date.getUTCFullYear(),
+      date.getUTCMonth(),
+      date.getUTCDate(),
+      start.getUTCHours(),
+      start.getUTCMinutes(),
+      start.getUTCSeconds()
+    )
+  ).getTime();
+  const noticeTimeMs = now.getTime() + minimumNoticeHours * 3600000;
+  if (sessionUtcTime < noticeTimeMs) {
+    throw new BookingInputError(`Bookings require at least ${minimumNoticeHours} hours advance notice`);
+  }
 }

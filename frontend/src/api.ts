@@ -1,0 +1,4 @@
+export const API_URL=import.meta.env.VITE_API_URL||"http://localhost:3000";
+export async function api<T=any>(path:string,options:RequestInit={}){const headers:any={...(options.headers||{})};const token=localStorage.getItem("yogasphere_token");if(token)headers.Authorization=`Bearer ${token}`;if(options.body&&!(options.body instanceof FormData))headers["Content-Type"]="application/json";const r=await fetch(`${API_URL}${path}`,{...options,headers});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.message||`Request failed (${r.status})`);return data as T}
+export function setToken(t:string){localStorage.setItem("yogasphere_token",t)}
+export function loggedIn(){return !!localStorage.getItem("yogasphere_token")}

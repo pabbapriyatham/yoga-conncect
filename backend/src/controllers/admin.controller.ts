@@ -3,6 +3,8 @@ import { recalculateInstructorRating } from "./review.controller";
 import { prisma } from "../lib/prisma";
 import { AuthenticatedRequest } from "../middleware/auth.middleware";
 
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 // ----------------------------------------------------------------------
 // 1. LIST ALL INSTRUCTORS (ADMIN)
 // ----------------------------------------------------------------------
@@ -24,6 +26,16 @@ export async function getAdminInstructors(
         } = req.query;
 
         const where: any = {};
+
+        if (profile_status !== undefined && (typeof profile_status !== "string" || !["DRAFT", "PUBLISHED"].includes(profile_status.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid profile_status filter" });
+        }
+        if (verification_level !== undefined && (typeof verification_level !== "string" || !["UNVERIFIED", "PENDING", "VERIFIED", "PREMIUM_VERIFIED"].includes(verification_level.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid verification_level filter" });
+        }
+        if (account_status !== undefined && (typeof account_status !== "string" || !["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"].includes(account_status.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid account_status filter" });
+        }
 
         if (typeof profile_status === "string" && profile_status.trim()) {
             where.profile_status = profile_status.trim().toUpperCase();
@@ -150,7 +162,7 @@ export async function updateInstructorAccountStatus(
 ) {
     try {
         const id = String(req.params.id);
-        const { account_status, profile_status } = req.body;
+        const { account_status, profile_status } = req.body || {};
 
         if (!account_status && !profile_status) {
             return res.status(400).json({
@@ -160,7 +172,7 @@ export async function updateInstructorAccountStatus(
         }
 
         const validAccountStatuses = ["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"];
-        if (account_status && !validAccountStatuses.includes(account_status.toUpperCase())) {
+        if (account_status !== undefined && (typeof account_status !== "string" || !validAccountStatuses.includes(account_status.toUpperCase()))) {
             return res.status(400).json({
                 success: false,
                 message: `Invalid account_status. Must be one of: ${validAccountStatuses.join(", ")}`,
@@ -168,7 +180,7 @@ export async function updateInstructorAccountStatus(
         }
 
         const validProfileStatuses = ["DRAFT", "PUBLISHED"];
-        if (profile_status && !validProfileStatuses.includes(profile_status.toUpperCase())) {
+        if (profile_status !== undefined && (typeof profile_status !== "string" || !validProfileStatuses.includes(profile_status.toUpperCase()))) {
             return res.status(400).json({
                 success: false,
                 message: `Invalid profile_status. Must be one of: ${validProfileStatuses.join(", ")}`,
@@ -259,7 +271,7 @@ export async function updateInstructorVerification(
         }
 
         const id = String(req.params.id);
-        const { verified, verification_level } = req.body;
+        const { verified, verification_level } = req.body || {};
 
         if (verified === undefined && !verification_level) {
             return res.status(400).json({
@@ -269,11 +281,29 @@ export async function updateInstructorVerification(
         }
 
         const validLevels = ["UNVERIFIED", "PENDING", "VERIFIED", "PREMIUM_VERIFIED"];
-        if (verification_level && !validLevels.includes(verification_level.toUpperCase())) {
+        if (verified !== undefined && typeof verified !== "boolean") {
+            return res.status(400).json({
+                success: false,
+                message: "verified must be a boolean",
+            });
+        }
+
+        if (verification_level !== undefined && (typeof verification_level !== "string" || !validLevels.includes(verification_level.toUpperCase()))) {
             return res.status(400).json({
                 success: false,
                 message: `Invalid verification_level. Must be one of: ${validLevels.join(", ")}`,
             });
+        }
+
+        const normalizedLevel = typeof verification_level === "string" ? verification_level.toUpperCase() : undefined;
+        if (verified !== undefined && normalizedLevel !== undefined) {
+            const levelIsVerified = normalizedLevel === "VERIFIED" || normalizedLevel === "PREMIUM_VERIFIED";
+            if (verified !== levelIsVerified) {
+                return res.status(400).json({
+                    success: false,
+                    message: "verified and verification_level must describe the same verification state",
+                });
+            }
         }
 
         const instructor = await prisma.instructors.findFirst({
@@ -289,9 +319,9 @@ export async function updateInstructorVerification(
             });
         }
 
-        const isVerified = verified !== undefined ? Boolean(verified) : (verification_level === "VERIFIED" || verification_level === "PREMIUM_VERIFIED");
+        const isVerified = verified !== undefined ? verified : (normalizedLevel === "VERIFIED" || normalizedLevel === "PREMIUM_VERIFIED");
         const level = verification_level
-            ? verification_level.toUpperCase()
+            ? normalizedLevel
             : isVerified ? "VERIFIED" : "UNVERIFIED";
 
         const updated = await prisma.instructors.update({
@@ -360,10 +390,10 @@ export async function verifyCertificate(
         }
 
         const id = String(req.params.id);
-        const { verification_status, rejection_reason } = req.body;
+        const { verification_status, rejection_reason } = req.body || {};
 
         const validStatuses = ["APPROVED", "REJECTED", "UNDER_REVIEW", "PENDING", "EXPIRED"];
-        if (!verification_status || !validStatuses.includes(verification_status.toUpperCase())) {
+        if (typeof verification_status !== "string" || !validStatuses.includes(verification_status.toUpperCase())) {
             return res.status(400).json({
                 success: false,
                 message: `Invalid verification_status. Must be one of: ${validStatuses.join(", ")}`,
@@ -422,6 +452,16 @@ export async function getAdminBookings(req: AuthenticatedRequest, res: Response)
         const { status, instructor_id, client_id, search } = req.query;
 
         const where: any = {};
+
+        if (status !== undefined && (typeof status !== "string" || !["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "RESCHEDULED", "NO_SHOW"].includes(status.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid booking status filter" });
+        }
+        if (instructor_id !== undefined && (typeof instructor_id !== "string" || !uuidPattern.test(instructor_id.trim()))) {
+            return res.status(400).json({ success: false, message: "Invalid instructor_id filter" });
+        }
+        if (client_id !== undefined && (typeof client_id !== "string" || !uuidPattern.test(client_id.trim()))) {
+            return res.status(400).json({ success: false, message: "Invalid client_id filter" });
+        }
 
         if (typeof status === "string" && status.trim()) {
             where.session_status = status.trim().toUpperCase();
@@ -531,6 +571,13 @@ export async function getAdminUsers(req: AuthenticatedRequest, res: Response) {
 
         const where: any = {};
 
+        if (role !== undefined && (typeof role !== "string" || !["CLIENT", "INSTRUCTOR", "ADMIN"].includes(role.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid role filter" });
+        }
+        if (account_status !== undefined && (typeof account_status !== "string" || !["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"].includes(account_status.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid account_status filter" });
+        }
+
         if (typeof role === "string" && role.trim()) {
             where.role = role.trim().toUpperCase() as any;
         }
@@ -602,6 +649,16 @@ export async function getAdminReviews(req: AuthenticatedRequest, res: Response) 
 
         const where: any = {};
 
+        if (review_status !== undefined && (typeof review_status !== "string" || !["VISIBLE", "HIDDEN", "REPORTED"].includes(review_status.trim().toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid review_status filter" });
+        }
+        if (instructor_id !== undefined && (typeof instructor_id !== "string" || !uuidPattern.test(instructor_id.trim()))) {
+            return res.status(400).json({ success: false, message: "Invalid instructor_id filter" });
+        }
+        if (rating !== undefined && (typeof rating !== "string" || !/^[1-5]$/.test(rating))) {
+            return res.status(400).json({ success: false, message: "Rating filter must be an integer from 1 to 5" });
+        }
+
         if (typeof review_status === "string" && review_status.trim()) {
             where.review_status = review_status.trim().toUpperCase() as any;
         }
@@ -611,10 +668,7 @@ export async function getAdminReviews(req: AuthenticatedRequest, res: Response) 
         }
 
         if (rating !== undefined) {
-            const ratingNum = parseInt(String(rating), 10);
-            if (!isNaN(ratingNum)) {
-                where.rating = ratingNum;
-            }
+            where.rating = Number(rating);
         }
 
         const [total, reviews] = await Promise.all([
@@ -671,7 +725,7 @@ export async function getAdminReviews(req: AuthenticatedRequest, res: Response) 
 export async function moderateReview(req: AuthenticatedRequest, res: Response) {
     try {
         const reviewId = String(req.params.id);
-        const { review_status } = req.body;
+        const { review_status } = req.body || {};
 
         const validStatuses = ["VISIBLE", "HIDDEN", "REPORTED"];
         if (!review_status || !validStatuses.includes(String(review_status).toUpperCase())) {
