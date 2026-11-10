@@ -58,14 +58,21 @@ No verified email/contact delivery provider or backend contact/password-reset wo
 
 ### Phase 9 — Validation: local/mock only
 
-- Frontend production build and backend test suite have passed in prior runs (backend: 65 tests). Rerun after the current final edits before treating those results as final.
-- These checks use mocked/test contracts and do not prove database transactions, storage access, gateway behavior, or production readiness.
-- Browser preview previously rendered the homepage; marketplace showed the expected API-unavailable state while the backend was stopped. No live DB journey has been run.
+- Frontend `npm run build` passes after the accessibility fixes.
+- Backend `npm test` passes: TypeScript build plus 65 tests, 0 failures. Tests use mocks and do not contact a live database/provider.
+- The existing desktop Playwright suite completed: 26 passed, 5 failed. The five failures are stale/brittle audit assertions: admin expects the old “Admin portal” stub instead of “Platform control”; availability selector matches two rows; keyboard focus selector does not scope header/footer logo; two audits expect the old nested card button and Escape-not-closing defects. Two focused browser checks for mobile login access, Escape dismissal, and separate card controls passed.
+- Chrome renders the homepage. Marketplace shows a clear API-unavailable state while backend port 3000 is stopped. No live DB journey has been run.
+- These checks do not prove database transactions, storage access, gateway behavior, or production readiness.
 
 ### Phase 10 — Hosting and release: not started
 
 No deployment configuration or production release was prepared.
 
+## QA fixes in the current follow-up
+
+- Mobile menu exposes login/register/account actions while open; hidden duplicate auth controls are not mounted while the menu is closed.
+- Escape closes auth, instructor profile, booking, and payment dialogs.
+- Instructor profile and favorite actions are separate buttons, without nested interactive semantics.
 ## Remaining acceptance blockers
 
 - An explicitly approved, isolated development/test database target is required before live account, booking, or admin persistence checks.
