@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import { prisma } from "../lib/prisma";
 import jwt from "jsonwebtoken";
 import { validatePassword } from "../utils/passwordValidation";
+import { AuthenticatedRequest } from "../middleware/auth.middleware";
 
 export async function register(req: Request, res: Response) {
     try {
@@ -206,5 +207,26 @@ export async function login(req: Request, res: Response) {
             success: false,
             message: "Something went wrong during login",
         });
+    }
+}
+
+/** GET /api/auth/me - return the current active account for session restoration. */
+export async function getCurrentUser(req: AuthenticatedRequest, res: Response) {
+    const userId = req.user?.userId;
+    if (!userId) {
+        return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    try {
+        const user = await prisma.users.findUnique({
+            where: { id: userId },
+            select: { id: true, full_name: true, email: true, phone: true, role: true, account_status: true },
+        });
+        if (!user || user.account_status !== "ACTIVE") {
+            return res.status(401).json({ success: false, message: "Your account is no longer active. Please sign in again." });
+        }
+        return res.json({ success: true, user: { id: user.id, full_name: user.full_name, email: user.email, phone: user.phone, role: user.role, account_status: user.account_status } });
+    } catch (error: any) {
+        console.error("Current user lookup failed", { code: error?.code });
+        return res.status(503).json({ success: false, message: "Unable to restore your session right now" });
     }
 }

@@ -65,6 +65,13 @@ export function getRazorpayKeyId(): string {
   return required("RAZORPAY_KEY_ID");
 }
 
+/** Reject live provider credentials outside production before any gateway call. */
+export function assertRazorpayKeyMode(keyId: string, nodeEnv = process.env.NODE_ENV): void {
+  if (nodeEnv !== "production" && !keyId.startsWith("rzp_test_")) {
+    throw Object.assign(new Error("Development payment flows require a Razorpay test key"), { statusCode: 503, code: "PAYMENT_TEST_MODE_REQUIRED" });
+  }
+}
+
 export function getRazorpayKeySecret(): string {
   return required("RAZORPAY_KEY_SECRET");
 }
@@ -82,9 +89,11 @@ export function setRazorpayGatewayForTests(gateway: RazorpayGateway | null): voi
 
 export function getRazorpayGateway(): RazorpayGateway {
   if (testGateway) return testGateway;
+  const keyId = required("RAZORPAY_KEY_ID");
+  assertRazorpayKeyMode(keyId);
   if (cachedGateway) return cachedGateway;
 
-  const client = new Razorpay({ key_id: required("RAZORPAY_KEY_ID"), key_secret: required("RAZORPAY_KEY_SECRET") });
+  const client = new Razorpay({ key_id: keyId, key_secret: required("RAZORPAY_KEY_SECRET") });
   cachedGateway = {
     async createOrder(input) {
       return await client.orders.create({ ...input, partial_payment: false }) as unknown as ProviderOrder;

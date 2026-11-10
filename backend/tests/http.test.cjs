@@ -54,3 +54,11 @@ test('authentication abuse is throttled by actual HTTP middleware',async()=>{
   let res;for(let n=0;n<31;n++)res=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   assert.equal(res.status,429);assert.ok(Number(res.headers.get('Retry-After'))>0);
 });
+test('current-user endpoint requires a valid token and returns a safe user projection',async()=>{
+  const id='11111111-1111-4111-8111-111111111111';
+  const user={id,full_name:'Test Client',email:'client@example.test',phone:null,role:'CLIENT',account_status:'ACTIVE',password_hash:'must-not-leak'};
+  prisma.users={findUnique:async({where,select})=>{assert.equal(where.id,id);assert.equal(select.password_hash,undefined);return user}};
+  const token=jwt.sign({userId:id,role:'CLIENT'},process.env.JWT_SECRET);
+  const res=await fetch(base+'/api/auth/me',{headers:{Authorization:`Bearer ${token}`}});
+  assert.equal(res.status,200);const body=await res.json();assert.equal(body.user.id,id);assert.equal(body.user.password_hash,undefined);
+});

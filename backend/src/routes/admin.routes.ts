@@ -3,9 +3,11 @@ import {
     getAdminInstructors,
     updateInstructorAccountStatus,
     updateInstructorVerification,
+    getAdminCertificates,
     verifyCertificate,
     getAdminBookings,
     getAdminUsers,
+    updateUserAccountStatus,
     getAdminReviews,
     moderateReview,
 } from "../controllers/admin.controller";
@@ -24,11 +26,13 @@ router.use(authenticate, requireRole("ADMIN"));
 router.get("/instructors", getAdminInstructors);
 router.patch("/instructors/:id/status", validateUuidParam("id", "instructor ID"), updateInstructorAccountStatus);
 router.patch("/instructors/:id/verification", validateUuidParam("id", "instructor ID"), updateInstructorVerification);
+router.get("/certificates", getAdminCertificates);
 router.patch("/certificates/:id/verify", validateUuidParam("id", "certificate ID"), verifyCertificate);
 
 // Marketplace management
 router.get("/bookings", getAdminBookings);
 router.get("/users", getAdminUsers);
+router.patch("/users/:id/status", validateUuidParam("id", "user ID"), updateUserAccountStatus);
 router.get("/reviews", getAdminReviews);
 router.get("/payments", getAdminPayments);
 router.patch("/reviews/:id/moderate", validateUuidParam("id", "review ID"), moderateReview);

@@ -47,6 +47,12 @@ test('live suite refuses the current database even when credentials or options d
   assert.throws(()=>assertDedicatedTestDatabase({RUN_DATABASE_TESTS:'1',DATABASE_URL:'postgres://project:prod@db.example.com/yoga?sslmode=verify-full',TEST_DATABASE_URL:'postgres://project:test@db.example.com/yoga?application_name=tests'}),/different database/);
   assert.doesNotThrow(()=>assertDedicatedTestDatabase({RUN_DATABASE_TESTS:'1',DATABASE_URL:'postgres://project:prod@db.example.com/yoga',TEST_DATABASE_URL:'postgres://project:test@db-test.example.com/yoga'}));
 });
+const {assertRazorpayKeyMode}=require('../dist/src/lib/razorpay');
+test('development payment adapter rejects live keys before contacting Razorpay',()=>{
+  assert.doesNotThrow(()=>assertRazorpayKeyMode('rzp_test_example','development'));
+  assert.throws(()=>assertRazorpayKeyMode('rzp_live_example','development'),/test key/);
+  assert.doesNotThrow(()=>assertRazorpayKeyMode('rzp_live_example','production'));
+});
 test('production CORS accepts only configured origins and non-browser requests',()=>{
   const env={NODE_ENV:'production',FRONTEND_URL:'https://yoga.example'};
   assert.equal(originAllowed('https://yoga.example',env),true);
@@ -168,7 +174,12 @@ test('public instructor detail requires a published profile',async()=>{
   const res=response();await publicProfiles.getPublicInstructorById({params:{id:iid},headers:{}},res);assert.equal(res.statusCode,404);assert.equal(where.profile_status,'PUBLISHED');assert.equal(where.users_instructors_user_idTousers.account_status,'ACTIVE');
 });
 test('public marketplace rejects invalid enum, boolean, range, and ID filters',async()=>{
-  for(const query of [{teaching_mode:'REMOTE'},{featured:'yes'},{min_price:'abc'},{min_price:'10',max_price:'5'},{style_id:'1.5'}]){const res=response();await publicProfiles.getPublicInstructors({query,headers:{}},res);assert.equal(res.statusCode,400)}
+  for(const query of [{teaching_mode:'REMOTE'},{featured:'yes'},{min_price:'abc'},{min_price:'10',max_price:'5'},{style_id:'1.5'},{language_id:'0'}]){const res=response();await publicProfiles.getPublicInstructors({query,headers:{}},res);assert.equal(res.statusCode,400)}
+});
+test('public marketplace maps language filter to instructor language relation',async()=>{
+  let where;prisma.instructors={count:async({where:w})=>(where=w,0),findMany:async({where:w})=>(where=w,[])};
+  const res=response();await publicProfiles.getPublicInstructors({query:{language_id:'3'},headers:{}},res);
+  assert.equal(res.statusCode,200);assert.deepEqual(where.instructor_languages,{some:{language_id:3}});assert.equal(res.body.pagination.total,0);
 });
 test('client profile rejects impossible calendar dates',async()=>{
   const res=response();await clients.updateMyClientProfile({user:{userId:uid},body:{date_of_birth:'2025-02-30'}},res);assert.equal(res.statusCode,400);
@@ -184,10 +195,17 @@ test('specialization and language arrays reject coerced or malformed IDs',async(
 test('certificate metadata rejects wrong types before storage access',async()=>{
   const res=response();await instructors.createMyCertificate({user:{userId:uid},body:{certificate_name:{},issuing_organization:'Issuer'},file:{originalname:'cert.pdf',mimetype:'application/pdf',buffer:Buffer.from('%PDF-1.7'),size:8}},res);assert.equal(res.statusCode,400);
 });
+test('admin user status rejects invalid states and prevents self-deactivation',async()=>{
+  let res=response();await adminController.updateUserAccountStatus({user:{userId:uid},params:{id:uid},body:{account_status:'SUSPENDED'}},res);assert.equal(res.statusCode,400);
+  res=response();await adminController.updateUserAccountStatus({user:{userId:uid},params:{id:uid},body:{account_status:'INVALID'}},res);assert.equal(res.statusCode,400);
+});
 test('admin verification rejects coerced and contradictory states',async()=>{
   for(const body of [{verified:'false'},{verified:false,verification_level:'VERIFIED'}]){
     const res=response();await adminController.updateInstructorVerification({user:{userId:uid},params:{id:iid},body},res);assert.equal(res.statusCode,400);
   }
+});
+test('admin certificate list validates status filter before database access',async()=>{
+  const res=response();await adminController.getAdminCertificates({query:{verification_status:'NOT_A_STATUS'}},res);assert.equal(res.statusCode,400);
 });
 test('admin list filters reject invalid enums and malformed UUIDs before database access',async()=>{
   let res=response();await adminController.getAdminBookings({query:{status:'not-a-status'}},res);assert.equal(res.statusCode,400);

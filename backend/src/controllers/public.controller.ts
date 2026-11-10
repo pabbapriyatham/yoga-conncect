@@ -48,6 +48,7 @@ export async function getPublicInstructors(req: Request, res: Response) {
             style_id,
             service_id,
             condition_id,
+            language_id,
             min_price,
             max_price,
             search,
@@ -81,7 +82,7 @@ export async function getPublicInstructors(req: Request, res: Response) {
         if (min_price !== undefined && max_price !== undefined && Number(min_price) > Number(max_price)) {
             return res.status(400).json({ success: false, message: "min_price cannot exceed max_price" });
         }
-        for (const [name, value] of [["style_id", style_id], ["service_id", service_id], ["condition_id", condition_id]] as const) {
+        for (const [name, value] of [["style_id", style_id], ["service_id", service_id], ["condition_id", condition_id], ["language_id", language_id]] as const) {
             if (value !== undefined && (typeof value !== "string" || !/^\d+$/.test(value) || Number(value) < 1)) {
                 return res.status(400).json({ success: false, message: `${name} must be a positive integer` });
             }
@@ -181,6 +182,10 @@ export async function getPublicInstructors(req: Request, res: Response) {
                     },
                 };
             }
+        }
+
+        if (language_id !== undefined) {
+            where.instructor_languages = { some: { language_id: Number(language_id) } };
         }
 
         // General text search

@@ -18,7 +18,7 @@ import { handleRazorpayWebhook } from "./controllers/payment.controller";
 import { assertRazorpayConfiguration } from "./lib/razorpay";
 
 import { prisma, pool } from "./lib/prisma";
-import { originAllowed, createAuthLimiter } from "./middleware/security.middleware";
+import { originAllowed } from "./middleware/security.middleware";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -73,7 +73,7 @@ app.get("/api/ready", async (_req: Request, res: Response) => {
     }
 });
 
-app.use("/api/auth", createAuthLimiter());
+
 
 // Core API Routes
 app.use("/api/auth", authRoutes);

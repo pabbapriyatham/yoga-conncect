@@ -2,6 +2,7 @@ import { Response } from "express";
 import { recalculateInstructorRating } from "./review.controller";
 import { prisma } from "../lib/prisma";
 import { AuthenticatedRequest } from "../middleware/auth.middleware";
+import { supabase } from "../lib/supabase";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -373,6 +374,49 @@ export async function updateInstructorVerification(
     }
 }
 
+export async function getAdminCertificates(req: AuthenticatedRequest, res: Response) {
+    try {
+        const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+        const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "20"), 10) || 20));
+        const status = req.query.verification_status;
+        const valid = ["APPROVED", "REJECTED", "UNDER_REVIEW", "PENDING", "EXPIRED"];
+        if (status !== undefined && (typeof status !== "string" || !valid.includes(status.toUpperCase()))) {
+            return res.status(400).json({ success: false, message: "Invalid verification_status filter" });
+        }
+        const where: any = status ? { verification_status: String(status).toUpperCase() } : {};
+        const [total, rows] = await Promise.all([
+            prisma.instructor_certificates.count({ where }),
+            prisma.instructor_certificates.findMany({
+                where, skip: (page - 1) * limit, take: limit,
+                orderBy: { created_at: "desc" },
+                include: { instructors: { select: { id: true, users_instructors_user_idTousers: { select: { full_name: true, email: true } } } } },
+            }),
+        ]);
+        const data = await Promise.all(rows.map(async (row: any) => {
+            let documentUrl: string | null = null;
+            if (row.certificate_url?.startsWith("http")) documentUrl = row.certificate_url;
+            else if (row.certificate_url) {
+                try {
+                    const result = await supabase.storage.from("certificates").createSignedUrl(row.certificate_url, 900);
+                    documentUrl = result.data?.signedUrl || null;
+                } catch { documentUrl = null; }
+            }
+            return {
+                id: row.id, instructor_id: row.instructor_id,
+                instructor: row.instructors?.users_instructors_user_idTousers,
+                certificate_name: row.certificate_name, issuing_organization: row.issuing_organization,
+                issue_date: row.issue_date, expiry_date: row.expiry_date,
+                verification_status: row.verification_status, rejection_reason: row.rejection_reason,
+                certificate_url: documentUrl, created_at: row.created_at,
+            };
+        }));
+        return res.json({ success: true, pagination: { total, page, limit, total_pages: Math.ceil(total / limit) || 1 }, data });
+    } catch (error: any) {
+        console.error("Admin certificate list failed", { code: error?.code });
+        return res.status(500).json({ success: false, message: "Failed to retrieve certificates" });
+    }
+}
+
 // ----------------------------------------------------------------------
 // 4. VERIFY INDIVIDUAL CERTIFICATE (ADMIN)
 // ----------------------------------------------------------------------
@@ -632,6 +676,30 @@ export async function getAdminUsers(req: AuthenticatedRequest, res: Response) {
             success: false,
             message: "Failed to retrieve users",
         });
+    }
+}
+
+export async function updateUserAccountStatus(req: AuthenticatedRequest, res: Response) {
+    try {
+        const userId = String(req.params.id);
+        const status = req.body?.account_status;
+        const allowed = ["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"];
+        if (typeof status !== "string" || !allowed.includes(status.toUpperCase())) {
+            return res.status(400).json({ success: false, message: "Invalid account_status" });
+        }
+        if (userId === req.user?.userId && status.toUpperCase() !== "ACTIVE") {
+            return res.status(400).json({ success: false, message: "An administrator cannot deactivate their own account" });
+        }
+        const user = await prisma.users.update({
+            where: { id: userId },
+            data: { account_status: status.toUpperCase() as any, updated_at: new Date() },
+            select: { id: true, full_name: true, email: true, role: true, account_status: true },
+        });
+        return res.json({ success: true, message: "User account status updated", data: user });
+    } catch (error: any) {
+        if (error?.code === "P2025") return res.status(404).json({ success: false, message: "User not found" });
+        console.error("Admin update user status failed", { code: error?.code });
+        return res.status(500).json({ success: false, message: "Failed to update account status" });
     }
 }
 
