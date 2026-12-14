@@ -561,6 +561,11 @@ model users {
   sessions                                   sessions[]
 }
 
+model karnataka_locations {
+  name    String   @id
+  aliases String[] @default([])
+}
+
 model yoga_styles {
   id                     Int                      @id @default(autoincrement())
   style_name             String                   @unique @db.VarChar(100)

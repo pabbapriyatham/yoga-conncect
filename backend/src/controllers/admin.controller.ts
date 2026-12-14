@@ -3,6 +3,7 @@ import { recalculateInstructorRating } from "./review.controller";
 import { prisma } from "../lib/prisma";
 import { AuthenticatedRequest } from "../middleware/auth.middleware";
 import { supabase } from "../lib/supabase";
+import type { verification_status_enum } from "../../generated/prisma/enums";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -150,6 +151,66 @@ export async function getAdminInstructors(
             success: false,
             message: "Failed to fetch instructors",
         });
+    }
+}
+
+export async function getAdminInstructorProfile(req: AuthenticatedRequest, res: Response) {
+    try {
+        const profile = await prisma.instructors.findUnique({
+            where: { id: String(req.params.id) },
+            select: {
+                id: true,
+                headline: true,
+                bio: true,
+                qualification: true,
+                certification_body: true,
+                years_teaching: true,
+                hourly_rate: true,
+                currency: true,
+                city: true,
+                state: true,
+                country: true,
+                teaching_mode: true,
+                profile_status: true,
+                profile_completion: true,
+                verified: true,
+                users_instructors_user_idTousers: {
+                    select: { full_name: true, email: true, account_status: true },
+                },
+                instructor_yoga_styles: { select: { yoga_styles: { select: { style_name: true } } } },
+                instructor_languages: { select: { languages: { select: { language_name: true } } } },
+                instructor_services: { select: { services: { select: { service_name: true } } } },
+                instructor_gallery: {
+                    orderBy: { created_at: "desc" },
+                    select: { id: true, image_url: true, caption: true },
+                },
+            },
+        });
+        if (!profile) return res.status(404).json({ success: false, message: "Instructor not found" });
+
+        const {
+            users_instructors_user_idTousers: user,
+            instructor_yoga_styles: styles,
+            instructor_languages: languages,
+            instructor_services: services,
+            instructor_gallery: gallery,
+            ...details
+        } = profile;
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({
+            success: true,
+            data: {
+                ...details,
+                user,
+                styles: styles.map(({ yoga_styles }) => yoga_styles.style_name),
+                languages: languages.map(({ languages }) => languages.language_name),
+                services: services.map(({ services }) => services.service_name),
+                gallery,
+            },
+        });
+    } catch (error: any) {
+        console.error("Admin instructor profile load failed", { code: error?.code });
+        return res.status(500).json({ success: false, message: "Failed to load the instructor profile" });
     }
 }
 
@@ -378,12 +439,18 @@ export async function getAdminCertificates(req: AuthenticatedRequest, res: Respo
     try {
         const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
         const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "20"), 10) || 20));
-        const status = req.query.verification_status;
+        const { verification_status: status, instructor_id } = req.query;
         const valid = ["APPROVED", "REJECTED", "UNDER_REVIEW", "PENDING", "EXPIRED"];
         if (status !== undefined && (typeof status !== "string" || !valid.includes(status.toUpperCase()))) {
             return res.status(400).json({ success: false, message: "Invalid verification_status filter" });
         }
-        const where: any = status ? { verification_status: String(status).toUpperCase() } : {};
+        if (instructor_id !== undefined && (typeof instructor_id !== "string" || !uuidPattern.test(instructor_id))) {
+            return res.status(400).json({ success: false, message: "Invalid instructor ID" });
+        }
+        const where = {
+            ...(status ? { verification_status: String(status).toUpperCase() as verification_status_enum } : {}),
+            ...(typeof instructor_id === "string" ? { instructor_id } : {}),
+        };
         const [total, rows] = await Promise.all([
             prisma.instructor_certificates.count({ where }),
             prisma.instructor_certificates.findMany({
@@ -410,6 +477,7 @@ export async function getAdminCertificates(req: AuthenticatedRequest, res: Respo
                 certificate_url: documentUrl, created_at: row.created_at,
             };
         }));
+        res.setHeader("Cache-Control", "no-store");
         return res.json({ success: true, pagination: { total, page, limit, total_pages: Math.ceil(total / limit) || 1 }, data });
     } catch (error: any) {
         console.error("Admin certificate list failed", { code: error?.code });

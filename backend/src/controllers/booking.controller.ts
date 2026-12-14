@@ -7,6 +7,7 @@ import {
     formatInstantInTimeZone,
     localDateStorageValue,
     localDateTimeToUtc,
+    parseLocalDate,
     SchedulingInputError,
     validateTimeZone,
 } from "../utils/timezone";
@@ -98,6 +99,8 @@ function resolveBookingWindow(args: {
         start: parseClock(start.localTime),
         end: parseClock(endLocal.time),
         duration: args.durationMinutes,
+        offset: start.offset,
+        ambiguous: start.ambiguous,
     };
 }
 
@@ -110,6 +113,120 @@ function legacySessionOverlaps(
 ) {
     if (session.start_at && session.end_at) return session.start_at < endAt && session.end_at > startAt;
     return parseTimeString(session.start_time) < localEnd && parseTimeString(session.end_time) > localStart;
+}
+
+const slotIntervalMs = 15 * 60_000;
+const activeBookingStatuses = ["PENDING", "CONFIRMED", "IN_PROGRESS"] as const;
+
+export async function getBookableSlots(req: Request, res: Response) {
+    try {
+        const date = parseLocalDate(req.query.date);
+        const dateKey = date.toString();
+        const parsedDate = parseBookingDate(dateKey);
+        const instructor = await prisma.instructors.findFirst({
+            where: {
+                id: String(req.params.id),
+                profile_status: "PUBLISHED",
+                users_instructors_user_idTousers: { account_status: "ACTIVE" },
+            },
+            select: {
+                id: true,
+                timezone: true,
+                availability_timezone_confirmed: true,
+                accepting_new_clients: true,
+                session_duration_minutes: true,
+                minimum_booking_notice: true,
+                availability: {
+                    where: { day_of_week: { in: date.dayOfWeek === 7 ? [0, 7] : [date.dayOfWeek] } },
+                    select: { day_of_week: true, start_time: true, end_time: true, is_available: true },
+                },
+            },
+        });
+
+        if (!instructor) return res.status(404).json({ success: false, message: "Instructor not found" });
+
+        const timezone = instructor.timezone;
+        const result = { date: dateKey, timezone, slots: [] as Array<{
+            start_at: string;
+            start_time: string;
+            end_time: string;
+            offset: string;
+            disambiguation?: DstDisambiguation;
+        }> };
+        res.setHeader("Cache-Control", "no-store");
+        if (!timezone || !instructor.availability_timezone_confirmed || instructor.accepting_new_clients === false) {
+            return res.json({ success: true, message: "This instructor is currently unavailable for booking.", data: result });
+        }
+
+        const now = new Date();
+        if (dateKey < formatInstantInTimeZone(now, timezone).date || !instructor.availability.length) {
+            return res.json({ success: true, data: result });
+        }
+        const blocked = await prisma.instructor_blocked_dates.findUnique({
+            where: { instructor_id_date: { instructor_id: instructor.id, date: parsedDate } },
+            select: { date: true },
+        });
+        if (blocked) return res.json({ success: true, data: result });
+
+        const dayStart = new Date(date.toZonedDateTime(timezone).startOfDay().epochMilliseconds);
+        const dayEnd = new Date(date.add({ days: 1 }).toZonedDateTime(timezone).startOfDay().epochMilliseconds);
+        const sessions = await prisma.sessions.findMany({
+            where: {
+                instructor_id: instructor.id,
+                session_status: { in: [...activeBookingStatuses] },
+                OR: [
+                    { start_at: { lt: dayEnd }, end_at: { gt: dayStart } },
+                    { start_at: null, session_date: parsedDate },
+                ],
+            },
+            select: { start_at: true, end_at: true, start_time: true, end_time: true },
+        });
+
+        const candidates = new Set<string>();
+        for (const slot of instructor.availability) {
+            if (slot.is_available === false) continue;
+            const end = parseClock(slot.end_time).getTime();
+            for (let cursor = parseClock(slot.start_time).getTime(); cursor < end; cursor += slotIntervalMs) {
+                candidates.add(new Date(cursor).toISOString().slice(11, 19));
+            }
+        }
+        for (const startTime of candidates) {
+            for (const disambiguation of ["earlier", "later"] as const) {
+                try {
+                    const window = resolveBookingWindow({
+                        date: dateKey,
+                        startTime,
+                        timezone,
+                        durationMinutes: instructor.session_duration_minutes,
+                        disambiguation,
+                    });
+                    if (!window.ambiguous && disambiguation === "later") continue;
+                    assertMinimumNotice(window.startAt, instructor.minimum_booking_notice, now);
+                    if (!slotContains(instructor.availability, parsedDate, window.start, window.end)) continue;
+                    if (sessions.some(session => legacySessionOverlaps(session, window.startAt, window.endAt, window.start, window.end))) continue;
+
+                    result.slots.push({
+                        start_at: window.startAt.toISOString(),
+                        start_time: startTime,
+                        end_time: window.end.toISOString().slice(11, 16),
+                        offset: window.offset,
+                        ...(window.ambiguous ? { disambiguation } : {}),
+                    });
+                } catch (error) {
+                    if (!(error instanceof SchedulingInputError)) throw error;
+                    // Past, nonexistent, or cross-midnight candidates cannot be booked.
+                }
+            }
+        }
+        result.slots.sort((left, right) => left.start_at.localeCompare(right.start_at));
+        return res.json({ success: true, data: result });
+    } catch (error) {
+        if (error instanceof BookingInputError || error instanceof SchedulingInputError) {
+            return res.status(400).json({ success: false, message: error.message });
+        }
+        console.error("List bookable slots failed", { name: error instanceof Error ? error.name : undefined });
+        return res.status(500).json({ success: false, message: "Could not load instructor availability" });
+    }
 }
 
 /**
@@ -275,7 +392,7 @@ export async function createBooking(req: Request, res: Response) {
                 where: {
                     instructor_id: instructor.id,
                     session_status: {
-                        in: ["PENDING", "CONFIRMED", "IN_PROGRESS"],
+                        in: [...activeBookingStatuses],
                     },
                     OR: [
                         { start_at: { lt: window.endAt }, end_at: { gt: window.startAt } },
@@ -327,7 +444,7 @@ export async function createBooking(req: Request, res: Response) {
                 data: {
                     user_id: instructor.users_instructors_user_idTousers.id,
                     title: "New Booking Request",
-                    message: `New booking request from a student for ${serviceName} on ${window.localDate} at ${String(start_time).slice(0, 5)} (${window.timezone}).`,
+                    message: `New booking request from a client for ${serviceName} on ${window.localDate} at ${String(start_time).slice(0, 5)} (${window.timezone}).`,
                     notification_type: "BOOKING",
                     redirect_url: `/instructor/bookings/${created.id}`,
                 },
@@ -1045,7 +1162,7 @@ export async function rescheduleBooking(req: Request, res: Response) {
                 where: {
                     id: { not: bookingId },
                     instructor_id: booking.instructor_id,
-                    session_status: { in: ["PENDING", "CONFIRMED", "IN_PROGRESS"] },
+                    session_status: { in: [...activeBookingStatuses] },
                     OR: [
                         { start_at: { lt: window.endAt }, end_at: { gt: window.startAt } },
                         { start_at: null, session_date: parsedDate },

@@ -1,0 +1,47 @@
+.messages-layout {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.3fr);
+    gap: 1rem;
+    align-items: start;
+}
+
+.messages-list ul,
+.message-thread ol {
+    list-style: none;
+    margin: 1rem 0;
+    padding: 0;
+    display: grid;
+    gap: .65rem;
+}
+
+.messages-list li button {
+    width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.messages-list li button[aria-pressed="true"] {
+    background: #173b35;
+    color: white;
+}
+
+.message-thread li {
+    background: #f5f4ef;
+    border-radius: .85rem;
+    padding: .8rem 1rem;
+    overflow-wrap: anywhere;
+}
+
+.message-thread .message-own { background: #e8f2ea; }
+.message-thread time { display: block; font-size: .8rem; margin-top: .2rem; }
+.message-thread li p { white-space: pre-wrap; margin: .45rem 0 0; }
+
+.messages-controls { display: flex; gap: .5rem; flex-wrap: wrap; }
+.message-composer { display: grid; gap: .55rem; margin-top: 1rem; }
+.message-composer textarea { width: 100%; padding: .7rem; border: 1px solid #9ba9a3; border-radius: .5rem; font: inherit; resize: vertical; }
+.message-composer button { justify-self: start; }
+.profile-message-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+
+@media (max-width: 700px) {
+    .messages-layout { grid-template-columns: 1fr; }
+}

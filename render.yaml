@@ -1,0 +1,60 @@
+# Razorpay Test Mode staging. Use isolated Supabase credentials.
+services:
+  - type: web
+    runtime: node
+    name: yogasphere-api-staging
+    rootDir: backend
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: >-
+      node -e "if (!process.env.RAZORPAY_KEY_ID?.startsWith('rzp_test_'))
+      throw new Error('Staging requires a Razorpay Test Mode key')" &&
+      npm start
+    healthCheckPath: /api/ready
+    envVars:
+      - key: NODE_VERSION
+        value: "24.21.0"
+      - key: NODE_ENV
+        value: production
+      - key: YOGASPHERE_MODE
+        value: marketplace
+      - key: FRONTEND_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+
+  - type: web
+    runtime: static
+    name: yogasphere-web-staging
+    autoDeployTrigger: "off"
+    buildCommand: >-
+      node -e "const url = new URL(process.env.VITE_API_URL || 'invalid');
+      if (url.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+      throw new Error('Staging requires a hosted HTTPS API');
+      if (!process.env.VITE_RAZORPAY_KEY_ID?.startsWith('rzp_test_'))
+      throw new Error('Staging requires a Razorpay Test Mode key')" &&
+      npm --prefix frontend ci --include=dev &&
+      npm --prefix frontend run build -- --mode staging
+    staticPublishPath: frontend/dist
+    envVars:
+      - key: NODE_VERSION
+        value: "24.21.0"
+      - key: VITE_API_URL
+        sync: false
+      - key: VITE_RAZORPAY_MODE
+        value: test
+      - key: VITE_RAZORPAY_KEY_ID
+        sync: false

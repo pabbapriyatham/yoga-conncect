@@ -6,6 +6,7 @@ No schema reset or destructive migration is required for the current fixes.
 ## Run and verify
 
 ```sh
+npm ci
 npm run build
 npm start
 npm run check:database
@@ -15,23 +16,39 @@ npm run test:scheduling:live
 npm run test:payments:live
 ```
 
+`npm run build` generates Prisma Client from the checked-in schema before compiling.
+Client generation works without a database connection. Database CLI commands
+such as migration deployment still require `DATABASE_URL`.
+
 `npm test` builds and runs isolated controller and HTTP regression tests. Their
 database boundary is mocked; they do not verify actual PostgreSQL locking or
 storage uploads. `test:integration` runs the existing `scripts/testSuite.ts`
 against port 3000. It creates test records in the configured database. Do not run
 it against production. Its historical fixtures include directly signed JWTs and
 fixed user IDs, and need valid active users for the strengthened authentication.
-The current isolated suite contains 60 tests. The live suites require
+The live suites require
 `RUN_DATABASE_TESTS=1` and a `TEST_DATABASE_URL` that identifies a different,
 migrated PostgreSQL database from `DATABASE_URL`.
 
 ## Configuration
 
-Use backend `.env` only for secrets. Required variables: `DATABASE_URL`,
-`JWT_SECRET`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `RAZORPAY_KEY_ID`,
-`RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`. Optional: `PORT` (3000),
-`NODE_ENV`, `FRONTEND_URL` (one origin, or comma-separated exact origins),
-`PGSSLMODE`, `DATABASE_SSL_CA` (PEM with literal newlines or escaped `\n`).
+Backend settings include `DATABASE_URL`, `JWT_SECRET`, `SUPABASE_URL`, and
+`SUPABASE_SECRET_KEY`. Optional settings include `PORT` (3000), `NODE_ENV`,
+`FRONTEND_URL` (one origin or a comma-separated list of exact origins),
+`PGSSLMODE`, and `DATABASE_SSL_CA` (PEM with literal newlines or escaped `\n`).
+Store secrets in the backend's local `.env` or the host's secret manager.
+
+Set `YOGASPHERE_MODE=directory` for the instructor-directory launch.
+Signup, profile editing, administrator review and publication, and public
+discovery remain available. Booking, scheduling, and payment endpoints return
+HTTP 503. This includes the Razorpay webhook, so use directory mode on an
+environment without in-flight transactions that need webhook processing.
+In this mode the API starts without Razorpay credentials.
+
+The default mode is `marketplace`. In production, marketplace mode requires
+`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`.
+The frontend reads the mode from `GET /api/features`. Use `VITE_API_URL` to
+point it to the intended API.
 
 Copy the PostgreSQL connection string from the active Supabase project's
 Connect panel. Preserve its exact host, port, project-specific username, and
@@ -107,7 +124,7 @@ tables or Storage buckets. Configure deployment readiness against `/api/ready`.
 - Payment and yoga-session lifecycles remain separate. Payment success never
   marks a session completed. Full refunds are administrator-only and use the
   authoritative captured amount. Instructor payouts are not part of Phase D.
-- Production startup validates all three Razorpay variables. Development
+- Production marketplace startup validates all three Razorpay variables. Development
   endpoints return 503 when gateway configuration is absent. Configure Test
   Mode and Live Mode keys separately in the Razorpay Dashboard, and subscribe
   the public HTTPS webhook URL to the implemented events.

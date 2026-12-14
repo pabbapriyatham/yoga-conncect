@@ -14,6 +14,7 @@ import reviewRoutes from "./routes/review.routes";
 import bookingRoutes from "./routes/booking.routes";
 import notificationRoutes from "./routes/notification.routes";
 import paymentRoutes from "./routes/payment.routes";
+import conversationRoutes from "./routes/conversation.routes";
 import { handleRazorpayWebhook } from "./controllers/payment.controller";
 import { assertRazorpayConfiguration } from "./lib/razorpay";
 
@@ -23,7 +24,13 @@ import { originAllowed } from "./middleware/security.middleware";
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-if (process.env.NODE_ENV === "production") assertRazorpayConfiguration();
+const releaseMode = process.env.YOGASPHERE_MODE ?? "marketplace";
+if (releaseMode !== "marketplace" && releaseMode !== "directory") {
+    throw new Error("YOGASPHERE_MODE must be marketplace or directory");
+}
+if (releaseMode === "marketplace" && process.env.NODE_ENV === "production") {
+    assertRazorpayConfiguration();
+}
 
 // Security & utility middleware
 app.use(helmet());
@@ -39,6 +46,29 @@ app.use(cors({
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Accept"],
 }));
+
+app.get("/api/features", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ success: true, data: { mode: releaseMode } });
+});
+
+if (releaseMode === "directory") {
+    app.use([
+        "/api/bookings",
+        "/api/payments",
+        "/api/admin/bookings",
+        "/api/admin/payments",
+        "/api/instructors/me/bookings",
+        "/api/instructors/me/availability",
+        "/api/instructors/me/blocked-dates",
+        "/api/instructors/:id/booking-slots",
+    ], (_req, res) => {
+        res.status(503).json({
+            success: false,
+            message: "Bookings and payments are unavailable in directory mode.",
+        });
+    });
+}
 
 // Razorpay signs the exact request bytes. This route must precede JSON parsing.
 app.post("/api/payments/webhook", express.raw({ type: "application/json", limit: "1mb" }), handleRazorpayWebhook);
@@ -88,6 +118,7 @@ app.use("/api/reviews", reviewRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/conversations", conversationRoutes);
 
 // 404 Route Not Found Handler
 app.use((req: Request, res: Response) => {

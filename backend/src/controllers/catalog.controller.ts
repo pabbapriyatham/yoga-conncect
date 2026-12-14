@@ -100,3 +100,15 @@ export async function getLanguages(
         });
     }
 }
+
+export async function getKarnatakaLocations(_req: Request, res: Response) {
+    try {
+        const locations = await prisma.karnataka_locations.findMany({
+            orderBy: { name: "asc" },
+        });
+        return res.json({ success: true, data: locations });
+    } catch (error) {
+        console.error("Get Karnataka locations error:", error);
+        return res.status(500).json({ success: false, message: "Failed to fetch Karnataka locations" });
+    }
+}

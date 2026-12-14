@@ -10,7 +10,7 @@ export interface PasswordValidationResult {
  * 2. At least one uppercase letter (A-Z)
  * 3. At least one lowercase letter (a-z)
  * 4. At least one numeric digit (0-9)
- * 5. At least one special character (non-alphanumeric)
+ * 5. At least one punctuation character or symbol
  *
  * Only missing requirements are included in the returned error list.
  */
@@ -36,7 +36,7 @@ export function validatePassword(password: unknown): PasswordValidationResult {
     errors.push("Password must contain at least one number");
   }
 
-  if (typeof password !== "string" || !/[^A-Za-z0-9]/.test(password)) {
+  if (typeof password !== "string" || !/[\p{P}\p{S}]/u.test(password)) {
     errors.push("Password must contain at least one special character");
   }
 

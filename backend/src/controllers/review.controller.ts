@@ -124,7 +124,7 @@ export async function getInstructorReviews(req: Request, res: Response) {
             would_recommend: r.would_recommend,
             anonymous: r.anonymous,
             reviewer: r.anonymous
-                ? { full_name: "Anonymous Student", profile_photo: null }
+                ? { full_name: "Anonymous Client", profile_photo: null }
                 : {
                     full_name: r.clients.users.full_name,
                     profile_photo: r.clients.users.profile_photo,

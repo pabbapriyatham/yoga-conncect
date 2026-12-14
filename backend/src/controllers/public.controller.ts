@@ -477,7 +477,7 @@ export async function getPublicInstructorById(req: Request, res: Response) {
             review_title: r.review_title,
             review: r.review,
             reviewer: r.anonymous
-                ? { full_name: "Anonymous Student", profile_photo: null }
+                ? { full_name: "Anonymous Client", profile_photo: null }
                 : {
                     full_name: r.clients.users.full_name,
                     profile_photo: r.clients.users.profile_photo,

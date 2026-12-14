@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
     getAdminInstructors,
+    getAdminInstructorProfile,
     updateInstructorAccountStatus,
     updateInstructorVerification,
     getAdminCertificates,
@@ -24,6 +25,7 @@ router.use(authenticate, requireRole("ADMIN"));
 
 // Instructor management
 router.get("/instructors", getAdminInstructors);
+router.get("/instructors/:id", validateUuidParam("id", "instructor ID"), getAdminInstructorProfile);
 router.patch("/instructors/:id/status", validateUuidParam("id", "instructor ID"), updateInstructorAccountStatus);
 router.patch("/instructors/:id/verification", validateUuidParam("id", "instructor ID"), updateInstructorVerification);
 router.get("/certificates", getAdminCertificates);

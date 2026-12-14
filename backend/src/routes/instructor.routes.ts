@@ -19,7 +19,7 @@ import {
     deleteMyBlockedDate,
 } from "../controllers/instructor.controller";
 
-import { getMyInstructorBookings } from "../controllers/booking.controller";
+import { getBookableSlots, getMyInstructorBookings } from "../controllers/booking.controller";
 
 import {
     getPublicInstructors,
@@ -181,6 +181,9 @@ router.get(
 
 // Public discovery list with search, filter, pagination
 router.get("/", getPublicInstructors);
+
+// Public date-specific availability for standard bookings.
+router.get("/:id/booking-slots", validateUuidParam("id", "instructor ID"), getBookableSlots);
 
 // Public single instructor profile
 router.get("/:id", validateUuidParam("id", "instructor ID"), getPublicInstructorById);

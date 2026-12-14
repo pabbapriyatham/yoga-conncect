@@ -209,6 +209,9 @@ async function main() {
 
   await test("O simultaneous bookings serialize to one success and one conflict", async () => {
     const payload = { instructor_id: instructor.id, session_date: "2027-02-05", start_time: "10:00", timezone: "Europe/Paris" };
+    const slotsPath = `/api/instructors/${instructor.id}/booking-slots?date=${payload.session_date}`;
+    const before = await request(slotsPath);
+    assert(before.response.status === 200 && before.json.data.slots.some(slot => slot.start_time === "10:00:00"), "the free slot is missing from the public list");
     const [a, b] = await Promise.all([
       request("/api/bookings", "POST", clientToken, payload),
       request("/api/bookings", "POST", concurrentToken, payload),
@@ -217,6 +220,8 @@ async function main() {
     const count = await prisma.sessions.count({ where: { instructor_id: instructor.id, start_at: new Date("2027-02-05T09:00:00.000Z") } });
     console.log(`SCHEDULING_CONCURRENCY attempts=2 successes=${statuses.filter((s) => s === 201).length} conflicts=${statuses.filter((s) => s === 409).length} final_rows=${count}`);
     assert(statuses.filter((s) => s === 201).length === 1 && statuses.filter((s) => s === 409).length === 1 && count === 1, `statuses=${statuses.join(",")} rows=${count}`);
+    const after = await request(slotsPath);
+    assert(after.response.status === 200 && !after.json.data.slots.some(slot => slot.start_time === "10:00:00"), "the occupied slot remained on the public list");
   });
 
   await test("P API returns canonical UTC ISO instants", async () => {

@@ -76,6 +76,14 @@ test('password validation enforces bcrypt UTF-8 byte limit',()=>{
   assert.equal(validatePassword('Aa1!'+ 'é'.repeat(35)).valid,false);
   assert.equal(validatePassword('Aa1!'+ 'é'.repeat(34)).valid,true);
 });
+
+test('registration passwords require upper and lower case, digits, and an actual symbol', () => {
+  for (const password of ['Aa1!xyz', 'aa1!xyzz', 'AA1!XYZZ', 'AaB!xyzz', 'Aa1 xyzz', 'Aa1éxyzz']) {
+    assert.equal(validatePassword(password).valid, false);
+  }
+  assert.equal(validatePassword('Aa1!xyzz').valid, true);
+  assert.equal(validatePassword('Aa1€xyzz').valid, true);
+});
 test('clock parser rejects overflow and coerced inputs',()=>{
   for(const value of ['24:00','12:60','-1:00','09:00junk','9:00',null,{},'12:00:99'])assert.throws(()=>parseClock(value));
   assert.equal(parseClock('09:30').toISOString(),'1970-01-01T09:30:00.000Z');
@@ -207,6 +215,23 @@ test('admin verification rejects coerced and contradictory states',async()=>{
 test('admin certificate list validates status filter before database access',async()=>{
   const res=response();await adminController.getAdminCertificates({query:{verification_status:'NOT_A_STATUS'}},res);assert.equal(res.statusCode,400);
 });
+
+test("admin certificate review filters both list and count to the selected instructor", async () => {
+    const query = { instructor_id: iid };
+    const invalid = response();
+    await adminController.getAdminCertificates({ query: { instructor_id: "not-a-uuid" } }, invalid);
+    assert.equal(invalid.statusCode, 400);
+    prisma.instructor_certificates = {
+        async count({ where }) { assert.deepEqual(where, query); return 0; },
+        async findMany({ where }) { assert.deepEqual(where, query); return []; },
+    };
+    const res = response();
+    await adminController.getAdminCertificates({ query }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data, []);
+    assert.equal(res.body.pagination.total, 0);
+});
+
 test('admin list filters reject invalid enums and malformed UUIDs before database access',async()=>{
   let res=response();await adminController.getAdminBookings({query:{status:'not-a-status'}},res);assert.equal(res.statusCode,400);
   res=response();await adminController.getAdminReviews({query:{instructor_id:'not-a-uuid'}},res);assert.equal(res.statusCode,400);
@@ -222,6 +247,76 @@ function bookingFixture(){
   prisma.$executeRaw=async()=>1;prisma.$transaction=fn=>fn(prisma);
   return {user:{userId:uid,role:'CLIENT'},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'09:00',end_time:'10:00',session_mode:'ONLINE'}};
 }
+
+function mockSlotInstructor(date, {
+    timezone = "UTC",
+    duration = 30,
+    start = "09:00",
+    end = "12:00",
+    blocked = false,
+    sessions = [],
+} = {}) {
+    const day = new Date(date + "T00:00:00Z").getUTCDay();
+    prisma.instructors = {
+        async findFirst({ where }) {
+            assert.equal(where.profile_status, "PUBLISHED");
+            assert.equal(where.users_instructors_user_idTousers.account_status, "ACTIVE");
+            return {
+                id: iid, timezone, availability_timezone_confirmed: true, accepting_new_clients: true,
+                session_duration_minutes: duration, minimum_booking_notice: 0,
+                availability: [{ day_of_week: day, start_time: parseClock(start), end_time: parseClock(end), is_available: true }],
+            };
+        },
+    };
+    prisma.instructor_blocked_dates = { findUnique: async () => blocked ? { date } : null };
+    prisma.sessions = {
+        async findMany({ where }) {
+            assert.equal(blocked, false);
+            assert.deepEqual(where.session_status.in, ["PENDING", "CONFIRMED", "IN_PROGRESS"]);
+            return sessions;
+        },
+    };
+}
+
+test("date-specific slots exclude canonical and historical conflicts and fit the session duration", async () => {
+    const date = "2099-01-05";
+    mockSlotInstructor(date, {
+        sessions: [
+            { start_at: new Date(date + "T09:30:00Z"), end_at: new Date(date + "T10:30:00Z") },
+            { start_at: null, end_at: null, start_time: parseClock("11:00"), end_time: parseClock("11:30") },
+        ],
+    });
+    const res = response();
+    await bookings.getBookableSlots({ params: { id: iid }, query: { date } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["Cache-Control"], "no-store");
+    assert.deepEqual(res.body.data.slots.map(slot => slot.start_time), ["09:00:00", "10:30:00", "11:30:00"]);
+});
+
+test("date-specific slots are empty on an instructor's blocked date", async () => {
+    const date = "2099-01-05";
+    mockSlotInstructor(date, { blocked: true });
+    const res = response();
+    await bookings.getBookableSlots({ params: { id: iid }, query: { date } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.data.slots, []);
+});
+
+test("date-specific slots distinguish both repeated clocks at the fall-back transition", async () => {
+    const novemberFirst = new Date("2099-11-01T00:00:00Z");
+    const day = 1 + (7 - novemberFirst.getUTCDay()) % 7;
+    const date = "2099-11-0" + day;
+    mockSlotInstructor(date, { timezone: "America/New_York", duration: 15, start: "01:00", end: "02:00" });
+    const res = response();
+    await bookings.getBookableSlots({ params: { id: iid }, query: { date } }, res);
+    assert.equal(res.statusCode, 200);
+    const repeated = res.body.data.slots.filter(slot => slot.start_time === "01:00:00");
+    assert.deepEqual(repeated.map(slot => [slot.disambiguation, slot.offset]), [
+        ["earlier", "-04:00"], ["later", "-05:00"],
+    ]);
+    assert.notEqual(repeated[0].start_at, repeated[1].start_at);
+});
+
 test('booking rejects invalid clocks before any database query',async()=>{
   const res=response();await bookings.createBooking({user:{userId:uid},body:{instructor_id:iid,session_date:'2099-01-01',start_time:'25:00',end_time:'26:00'}},res);assert.equal(res.statusCode,400);
 });
